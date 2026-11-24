@@ -21,7 +21,7 @@ namespace Herzog.TiaHmi
             "unified: hmi_unified_liste -> hmi_unified_lesen. Neues Bild: hmi_unified_anlegen. Neue Objekte in ein vorhandenes Bild: hmi_unified_einfuegen. Aendern, loeschen, Skripte, Dynamisierung, Widget-Parameter: hmi_unified_aendern. Variablen und Meldungen: hmi_unified_daten. Textlisten: hmi_unified_textliste. Skriptmodule: hmi_unified_skript. " +
             "Widgets: hmi_widget_installieren (TIA braucht danach einen Neustart, tia_neustart), hmi_widget_abspielen. " +
             "Rueckgaengig: hmi_undo fuer alles aus diesem Server (Widgets: nur ein Update bei offenem Projekt), plc_undo fuer plc_write. Uebersetzen des HMI: hmi_uebersetzen. Ergebnis zeigen: tia_bild, tia_video, Unified-Bild als Skizze: hmi_unified_lesen mit vorschau. " +
-            "PLC-Alltag: plc_struktur (Datentypen, Instanz-DBs, umbenennen, verschieben, kopieren), plc_beobachtung, plc_bibliothek, plc_technologie. " +
+            "PLC-Alltag: plc_struktur (Datentypen, Instanz-DBs, umbenennen, verschieben, kopieren), plc_beobachtung, plc_bibliothek, plc_technologie. OPC-UA-Server-Schnittstellen (neues DB-Feld freigeben): plc_opcua lesen -> Datei mit Edit aendern -> plc_opcua einspielen. " +
             "Openness exportiert bei Basic Panels u. a. Meldeanzeige, Kurven, Rezepturanzeige und Bildbausteine nicht: Diese Objekte fehlen im XML. " +
             "Laden und Online-Funktionen gibt es hier nicht, das macht der Mensch.";
 

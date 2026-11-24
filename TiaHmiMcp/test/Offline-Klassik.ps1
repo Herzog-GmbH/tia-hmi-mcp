@@ -894,6 +894,48 @@ $perLine = Call 'Unified' 'JsonPerObject' @($json, $data)
 $back = $json.DeserializeObject($perLine)
 Check (($perLine -split "`n").Count -ge 4 -and $back['objekte'].Count -eq 2 -and $back['name'] -eq 'B') 'P31: Exportdatei ein Objekt je Zeile und gueltiges JSON'
 
+# ---------- plc_opcua (ab 0.9.0): XML der Server-Schnittstellen und Uebersetzungsmeldungen ----------
+Write-Output ''
+Write-Output '--- plc_opcua ---'
+$nodeSet = @'
+<?xml version="1.0" encoding="utf-8"?>
+<UANodeSet xmlns="http://opcfoundation.org/UA/2011/03/UANodeSet.xsd" xmlns:si="http://www.siemens.com/OPCUA/2017/SimaticNodeSetExtensions">
+  <NamespaceUris><Uri>http://Probe</Uri></NamespaceUris>
+  <UAObject NodeId="ns=1;i=1" BrowseName="1:Probe"><DisplayName>Probe</DisplayName></UAObject>
+  <UAVariable NodeId="ns=1;i=2" BrowseName="1:a" ParentNodeId="ns=1;i=1" DataType="UInt32">
+    <Extensions><Extension><si:VariableMapping>"DB"."a"</si:VariableMapping></Extension></Extensions>
+  </UAVariable>
+  <UAVariable NodeId="ns=1;i=3" BrowseName="1:b" ParentNodeId="ns=1;i=1" DataType="UInt32">
+    <Extensions><Extension><si:VariableMapping> "DB"."b" </si:VariableMapping></Extension></Extensions>
+  </UAVariable>
+  <UAVariable NodeId="ns=1;i=4" BrowseName="1:b2" ParentNodeId="ns=1;i=1" DataType="UInt32">
+    <Extensions><Extension><si:VariableMapping>"DB"."b"</si:VariableMapping></Extension></Extensions>
+  </UAVariable>
+</UANodeSet>
+'@
+$sum = Call 'OpcUaXml' 'Summarize' @($nodeSet)
+Check ($sum.NodeCount -eq 4 -and $sum.Mappings.Count -eq 2 -and $sum.Mappings[0] -eq '"DB"."a"' -and $sum.Mappings[1] -eq '"DB"."b"') 'OPC UA: Knoten gezaehlt, PLC-Variablen getrimmt, doppelte einmal, Reihenfolge der Datei'
+$sum = Call 'OpcUaXml' 'Summarize' @('<kaputt')
+Check ($sum.NodeCount -eq 0 -and $sum.Mappings.Count -eq 0) 'OPC UA: kaputtes XML ergibt eine leere Zusammenfassung statt einer Ausnahme'
+Check ($null -eq (Call 'OpcUaXml' 'CheckFile' @($nodeSet))) 'OPC UA: UANodeSet wird angenommen'
+Check ((Call 'OpcUaXml' 'CheckFile' @('<UANodeSet><a></UANodeSet>')) -like '*kein gueltiges XML*') 'OPC UA: nicht wohlgeformtes XML wird vor TIA abgelehnt'
+Check ((Call 'OpcUaXml' 'CheckFile' @('<Document><Engineering version="V21" /></Document>')) -like '*kein UANodeSet*') 'OPC UA: anderes XML (z. B. ein Baustein-Export) wird abgelehnt'
+
+function StrList([string[]]$items) { $l = New-Object 'System.Collections.Generic.List[string]'; foreach ($i in $items) { $l.Add($i) }; ,$l }
+$before = StrList @('P/A: x', 'P/A: x', 'P/B: y')
+$after = StrList @('P/A: x', 'P/A: x', 'P/A: x', 'P/B: y', 'P/C: z')
+$new = Call 'OpcUaXml' 'NewErrors' @($before, $after)
+Check ($new.Count -eq 2 -and $new[0] -eq 'P/A: x' -and $new[1] -eq 'P/C: z') 'OPC UA: neue Meldungen nach Anzahl, eine dritte gleiche zaehlt als neu'
+$new = Call 'OpcUaXml' 'NewErrors' @($after, $before)
+Check ($new.Count -eq 0) 'OPC UA: weggefallene Meldungen sind nicht neu'
+
+$row = 'PLC_1/OPC UA communication/Server interfaces/MachineData: The tag "MachineData"."handover"."x" does not exist in any data block or tag table of this device.'
+Check ((Call 'OpcUaXml' 'ConcernsInterface' @($row, 'MachineData')) -eq $true) 'OPC UA: Warnung am Pfad der Schnittstelle gehoert zu ihr (englische Oberflaeche)'
+Check ((Call 'OpcUaXml' 'ConcernsInterface' @('PLC_1/OPC UA-Kommunikation/Server-Schnittstellen/machinedata: Variable fehlt', 'MachineData')) -eq $true) 'OPC UA: deutsche Oberflaeche, Gross-/Kleinschreibung egal'
+Check ((Call 'OpcUaXml' 'ConcernsInterface' @($row, 'Machine')) -eq $false) 'OPC UA: Namensteil zaehlt nicht'
+Check ((Call 'OpcUaXml' 'ConcernsInterface' @('PLC_1/General warnings: Inputs or outputs are used that do not exist', 'MachineData')) -eq $false) 'OPC UA: andere Warnung gehoert nicht dazu'
+Check ((Call 'OpcUaXml' 'Hash' @('abc')) -eq (Call 'OpcUaXml' 'Hash' @('abc')) -and (Call 'OpcUaXml' 'Hash' @('abc')) -ne (Call 'OpcUaXml' 'Hash' @('abd'))) 'OPC UA: Hash fuer die Konfliktpruefung von hmi_undo'
+
 Write-Output ''
 Write-Output ('Ergebnis: ' + $script:ok + ' OK, ' + $script:bad + ' Fehler. Dateien: ' + $out)
 if ($script:bad -gt 0) { exit 1 }

@@ -5,6 +5,7 @@
 // hmi_bild_anlegen_pruefen und hmi_bild_anlegen (neues classic-Bild aus einer JSON-Beschreibung).
 // Unified ab 0.5.0: hmi_unified_einfuegen_pruefen und hmi_unified_einfuegen (neue Objekte in ein vorhandenes Bild, Widget-Parameter anbinden).
 // Ab 0.7.0: hmi_unified_anlegen frei, hmi_unified_aendern, hmi_loeschen, hmi_undo, hmi_uebersetzen, hmi_widget_*, tia_bild, tia_video, tia_neustart, plc_struktur, plc_beobachtung, plc_bibliothek, plc_technologie.
+// Ab 0.9.0: plc_opcua (OPC-UA-Server-Schnittstellen).
 
 using System;
 using System.Collections.Generic;
@@ -32,6 +33,7 @@ namespace Herzog.TiaHmi
         private Journal _journal;
         private UnifiedEditor _editor;
         private PlcExtras _plc;
+        private OpcUa _opcua;
         private UnifiedLists _lists;
         private UnifiedData _data;
         private CrashGuard _crash;
@@ -57,6 +59,7 @@ namespace Herzog.TiaHmi
             _classic = new ClassicCreator(options, log, _importer);
             _editor = new UnifiedEditor(log, _journal);
             _plc = new PlcExtras(options, log, _journal);
+            _opcua = new OpcUa(options, log, _journal);
             _lists = new UnifiedLists(options, _journal);
             _data = new UnifiedData(_journal);
             _crash = new CrashGuard(options.WorkDir, _json);
@@ -361,7 +364,7 @@ namespace Herzog.TiaHmi
                     }, new[] { "art", "name" }), false, true),
 
                 Tool("hmi_undo",
-                    "Nimmt die letzten Aenderungen aus diesem Server zurueck, neueste zuerst: HMI classic und Unified, plc_struktur, plc_beobachtung, plc_bibliothek, plc_technologie, Widget-Updates (legt die vorige Datei zurueck, danach tia_neustart). Auch nach einem Neustart, Eintraege bleiben 30 Tage. " +
+                    "Nimmt die letzten Aenderungen aus diesem Server zurueck, neueste zuerst: HMI classic und Unified, plc_struktur, plc_beobachtung, plc_bibliothek, plc_technologie, plc_opcua, Widget-Updates (legt die vorige Datei zurueck, danach tia_neustart). Auch nach einem Neustart, Eintraege bleiben 30 Tage. " +
                     "Die Antwort nennt in zurueckgenommen je Eintrag Zeit, Werkzeug und was geschah. " +
                     "Wurde ein Objekt danach geaendert, kommt ein Konflikt; dann den Nutzer fragen und nur auf Wunsch force. Mit liste true nur auflisten. Aenderungen aus plc_write nimmt plc_undo zurueck. Wiederhergestellte Unified-Objekte liegen in der Zeichenreihenfolge oben. Das Projekt wird NICHT gespeichert.",
                     Schema(new Dictionary<string, object>
@@ -502,7 +505,26 @@ namespace Herzog.TiaHmi
                         { "version", Prop("string", "Zum Anlegen: Version, z. B. 8.0.") },
                         { "plc", Prop("string", "Optional: Name der Steuerung.") },
                         { "projekt", projekt }
-                    }, new[] { "aktion" }), false, false)
+                    }, new[] { "aktion" }), false, false),
+
+                Tool("plc_opcua",
+                    "OPC-UA-Server-Schnittstellen einer Steuerung. Eine Schnittstelle listet jedes freigegebene Feld einzeln: Ein neues DB-Feld ist erst im OPC-UA-Server, wenn es auch in der Schnittstelle steht. " +
+                    "aktion liste (Server-Schnittstellen mit aktiv und kommentar, dazu SIMATIC-Schnittstellen und Referenz-Namensraeume). " +
+                    "lesen {name}: exportiert die Schnittstelle als XML (UANodeSet) in datei und nennt knoten und die PLC-Variablen (si:VariableMapping). " +
+                    "einspielen {name, datei, anlegen, fehlerErlauben}: spielt eine geaenderte Datei ein. Der Server sichert vorher, uebersetzt die Steuerung vorher und nachher und nimmt die Aenderung zurueck, wenn neue Uebersetzungsfehler entstehen (dann angewendet false, neueFehler). " +
+                    "Danach liest er zurueck: neu und entfernt nennen die PLC-Variablen, abweichungen, was TIA aus der Datei nicht uebernommen hat. anlegen true legt eine neue Schnittstelle an. " +
+                    "loeschen {name}. Ablauf fuer ein neues Feld: lesen, in der Datei einen Knoten eines Nachbarfelds kopieren und auf das neue Feld umstellen (BrowseName, NodeId, DisplayName, VariableMapping, DataType, Parent-Referenz), einspielen. " +
+                    "Dauert wegen des Uebersetzens je nach Programm bis zu Minuten. Rueckgaengig mit hmi_undo. Das Projekt wird NICHT gespeichert, laden macht der Mensch.",
+                    Schema(new Dictionary<string, object>
+                    {
+                        { "aktion", EnumProp("Was zu tun ist.", "liste", "lesen", "einspielen", "loeschen") },
+                        { "name", Prop("string", "Name der Schnittstelle wie in liste.") },
+                        { "datei", Prop("string", "Zum Einspielen: absoluter Pfad der geaenderten XML-Datei, am besten die aus lesen.") },
+                        { "anlegen", Prop("boolean", "Zum Einspielen: Die Schnittstelle gibt es noch nicht und wird angelegt.") },
+                        { "fehlerErlauben", Prop("boolean", "Zum Einspielen: Auch bei neuen Uebersetzungsfehlern behalten, fuer Zwischenschritte. Am Ende compile_check.") },
+                        { "plc", Prop("string", "Optional: Name der Steuerung. Leer = die einzige im Projekt.") },
+                        { "projekt", projekt }
+                    }, new[] { "aktion" }), false, true)
             };
 
         }
@@ -591,7 +613,7 @@ namespace Herzog.TiaHmi
                 {
                     throw new ToolException("tia-hmi laeuft nur lesend (--nur-lesen). " + name + " steht nicht zur Verfuegung.");
                 }
-                if (_options.ReadOnly && (name == "plc_beobachtung" || name == "plc_technologie" || name == "hmi_unified_textliste" || name == "hmi_unified_skript"))
+                if (_options.ReadOnly && (name == "plc_beobachtung" || name == "plc_technologie" || name == "plc_opcua" || name == "hmi_unified_textliste" || name == "hmi_unified_skript"))
                 {
                     string action = Str(args, "aktion");
                     if (action != "liste" && action != "lesen") throw new ToolException("tia-hmi laeuft nur lesend (--nur-lesen). aktion '" + action + "' steht nicht zur Verfuegung.");
@@ -660,6 +682,10 @@ namespace Herzog.TiaHmi
                     case "plc_technologie":
                         CheckArgs(args, "aktion", "name", "filter", "werte", "typ", "version", "plc", "projekt");
                         content = new List<object> { Text(_json.Serialize(_plc.Technology(_tia.GetProject(Str(args, "projekt")), args))) };
+                        break;
+                    case "plc_opcua":
+                        CheckArgs(args, "aktion", "name", "datei", "anlegen", "fehlerErlauben", "plc", "projekt");
+                        content = new List<object> { Text(_json.Serialize(_opcua.Run(_tia.GetProject(Str(args, "projekt")), args))) };
                         break;
                     default: throw new ToolException("Unbekanntes Werkzeug: " + name);
                 }
@@ -1249,7 +1275,7 @@ namespace Herzog.TiaHmi
                 {
                     foreach (Dictionary<string, object> step in entry.Steps)
                     {
-                        string conflict = ConflictOf(devices, entry, step);
+                        string conflict = ConflictOf(project, devices, entry, step);
                         if (conflict != null)
                         {
                             result["zurueckgenommen"] = done;
@@ -1274,9 +1300,10 @@ namespace Herzog.TiaHmi
             return new List<object> { Text(_json.Serialize(result)) };
         }
 
-        private string ConflictOf(List<HmiDevice> devices, JournalEntry entry, Dictionary<string, object> step)
+        private string ConflictOf(Project project, List<HmiDevice> devices, JournalEntry entry, Dictionary<string, object> step)
         {
             string art = (string)step["art"];
+            if (OpcUa.Handles(art)) return _opcua.Conflict(project, step);
             if (art.StartsWith("plc_", StringComparison.Ordinal)) return null;
             if (art == WidgetFileStep) return Widgets.FileConflict(step);
             HmiDevice device = devices.FirstOrDefault(d => d.SoftwareName == entry.Hmi);
@@ -1289,6 +1316,11 @@ namespace Herzog.TiaHmi
         private void RevertEntry(Project project, List<HmiDevice> devices, JournalEntry entry, List<string> warnings)
         {
             IEnumerable<Dictionary<string, object>> reversed = entry.Steps.AsEnumerable().Reverse();
+            if (entry.Steps.Any(s => OpcUa.Handles((string)s["art"])))
+            {
+                foreach (Dictionary<string, object> step in reversed) _opcua.Revert(project, step);
+                return;
+            }
             if (entry.Steps.Any(s => ((string)s["art"]).StartsWith("plc_", StringComparison.Ordinal)))
             {
                 foreach (Dictionary<string, object> step in reversed) _plc.Revert(project, step);

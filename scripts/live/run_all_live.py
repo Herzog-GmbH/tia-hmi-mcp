@@ -2,9 +2,9 @@
 
     python run_all_live.py <TiaMcpServer.exe> <TiaHmiMcp.exe> <Siemens.Automation.Portal.exe> <Arbeitsordner> [Tests ...]
 
-Tests: schema variablen befunde plc schnittstelle hmi unified extras widget crash. Ohne Angabe alle.
+Tests: schema variablen befunde plc schnittstelle hmi unified extras opcua widget crash. Ohne Angabe alle.
 schema, variablen und befunde nehmen alles zurueck und speichern nicht. schnittstelle speichert nicht, laesst aber
-seine Bausteine im Projekt. plc, extras, widget und crash speichern das Projekt.
+seine Bausteine im Projekt. opcua speichert nicht und raeumt seine Schnittstelle weg. plc, extras, widget und crash speichern das Projekt.
 """
 import os
 import subprocess
@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 def main():
     tia, hmi, portal, work = sys.argv[1:5]
-    wanted = sys.argv[5:] or ["schema", "variablen", "befunde", "plc", "schnittstelle", "hmi", "unified", "extras", "widget", "crash"]
+    wanted = sys.argv[5:] or ["schema", "variablen", "befunde", "plc", "schnittstelle", "hmi", "unified", "extras", "opcua", "widget", "crash"]
     commands = {
         "schema": ["test_live_schema.py", tia],
         "variablen": ["test_live_klassik_variablen.py", hmi, work],
@@ -26,6 +26,7 @@ def main():
         "hmi": ["test_live_hmi.py", tia, hmi, work],
         "unified": ["test_live_unified.py", hmi, work, "HMI_RT_4", "--uebersetzen"],
         "extras": ["test_live_extras.py", hmi, tia, work],
+        "opcua": ["test_live_opcua.py", hmi, tia, work],
         "widget": ["test_live_widget.py", hmi, work, "HMI_RT_4"],
         "crash": ["test_live_crash.py", tia, hmi, portal],
     }

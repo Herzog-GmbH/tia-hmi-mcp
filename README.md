@@ -50,7 +50,7 @@ Second server (`TiaHmiMcp/`) for everything that works directly on Openness. Eac
 | WinCC Unified | `hmi_unified_anlegen` new screens, `hmi_unified_einfuegen` new objects, `hmi_unified_aendern` change, rename and delete objects and screens, bind tags and scripts, events, widget parameters. 42 object types. A script with a syntax error takes the whole call back. `hmi_unified_daten` tags, tag tables, alarms. `hmi_unified_textliste` text lists. `hmi_unified_skript` global script modules |
 | Dynamic SVG widgets | `hmi_widget_installieren`, `hmi_widget_abspielen` (plays a parameter in the editor, with recording) |
 | Compile and show | `hmi_uebersetzen`, `tia_bild` and `tia_video` (picture and video of the TIA Portal window), `tia_neustart` |
-| PLC, beyond `plc_write` | `plc_struktur` data types, instance DBs, rename, move, copy; `plc_beobachtung` watch tables; `plc_bibliothek` master copies and library types; `plc_technologie` technology objects |
+| PLC, beyond `plc_write` | `plc_struktur` data types, instance DBs, rename, move, copy; `plc_beobachtung` watch tables; `plc_bibliothek` master copies and library types; `plc_technologie` technology objects; `plc_opcua` OPC UA server interfaces: export as XML, import a changed file, delete |
 
 Things Openness V21 taught us, the hard way:
 
@@ -58,6 +58,7 @@ Things Openness V21 taught us, the hard way:
 - Creating `HmiAlarmIndicator` crashes TIA Portal. The server refuses it.
 - After a widget update and a restart, existing instances lose their parameters and bindings, and compiling reports that widget and file do not match. Binding a parameter of such an instance can crash TIA Portal. `hmi_widget_installieren` therefore saves the instances before the restart and recreates them afterwards: position, values and bindings stay, they end up on top of the drawing order. If the file was changed by hand, `hmi_uebersetzen` names the affected instances and `widget_erneuern` recreates them, without their old bindings.
 - Openness cannot open an HMI screen in the editor. `tia_bild` shows what is open.
+- A SIMATIC server interface (OPC UA) can only be exported, not imported, and compiling does not add new DB members to it. `plc_opcua` changes user-defined server interfaces only. For those it compiles before and after, and it takes the import back when the interface gets new errors or warnings: a node that points to a missing tag, or that has the wrong data type, is only a warning in TIA Portal.
 
 ## Build
 

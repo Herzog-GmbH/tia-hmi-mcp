@@ -337,7 +337,7 @@ namespace Herzog.TiaHmi
 
                 if (art == "bild" || art == "vorlage")
                 {
-                    result["pruefungVersteckteObjekte"] = HiddenObjectChecks(project, existing, name, blockers);
+                    result["pruefungVersteckteObjekte"] = HiddenObjectChecks(project, device, art, existing, name, blockers, errors);
                 }
                 else if (art == "variablentabelle")
                 {
@@ -550,7 +550,13 @@ namespace Herzog.TiaHmi
             }
         }
 
-        private Dictionary<string, object> HiddenObjectChecks(Project project, HmiItem existing, string name, List<string> blockers)
+        internal const string SaveBeforeProjectTexts =
+            "Das Projekt hat ungespeicherte Aenderungen. Vor dem Ersetzen prueft tia-hmi die Projekttexte des Objekts; dieser Export kann TIA " +
+            "bei manchen (meist aelteren) Bildern beenden, dann waere alles Ungespeicherte verloren. Projekt speichern (in TIA oder mit save_project " +
+            "im TIA-MCP, vorher den Nutzer fragen) und erneut pruefen.";
+
+        private Dictionary<string, object> HiddenObjectChecks(Project project, HmiDevice device, string art, HmiItem existing, string name,
+            List<string> blockers, List<string> errors)
         {
             var report = new Dictionary<string, object>();
 
@@ -575,22 +581,45 @@ namespace Herzog.TiaHmi
                 blockers.Add("Die Tab-Reihenfolge hat Luecken bei " + string.Join(", ", gaps) + ": dort sitzen vermutlich Objekte, die Openness nicht exportiert.");
             }
 
-            try
+            // Ab 0.8.2: Der Projekttext-Export kann TIA beenden (NonRecoverableException, Feld 24.11.2026, altes Startbild eines
+            // KTP700 Basic). Abfangen hilft nicht, TIA beendet sich selbst. Darum nur bei gespeichertem Projekt, und nach einem
+            // Absturz an diesem Bild nie wieder: Dann bleibt Ersetzen gesperrt, als neues Bild importieren geht weiter.
+            string lockTarget = ProjectTexts.LockTarget(device.DeviceName, art, name);
+            string crashedAt = CrashGuard.RiskyCrashedAt(lockTarget);
+            if (crashedAt != null)
             {
-                HashSet<string> withTexts = ProjectTexts.ObjectNamesWithTexts(project, (IEngineeringObject)existing.Ref, name, _options.WorkDir, _log);
-                List<string> hidden = withTexts.Where(n => !itemNames.Contains(n)).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
-                report["objekteMitTextenNichtImExport"] = hidden;
-                if (hidden.Count > 0)
-                {
-                    blockers.Add("Laut Projekttexten hat das Bild Objekte, die im Export fehlen: " + string.Join(", ", hidden) + ".");
-                }
+                report["projekttextPruefung"] = "ausgelassen: TIA ist am " + crashedAt + " beim Projekttext-Export dieses Objekts abgestuerzt";
+                blockers.Add("Am " + crashedAt + " ist TIA beim Projekttext-Export " + (art == "vorlage" ? "dieser Vorlage" : "dieses Bildes") +
+                    " abgestuerzt. tia-hmi fuehrt diesen Export hier nicht mehr aus, und ohne ihn wird nicht ersetzt.");
             }
-            catch (Exception ex)
+            else if (project.IsModified)
             {
-                if (ex is EngineeringSecurityException) throw;
-                _log.Write("Projekttext-Pruefung fehlgeschlagen: " + ex);
-                report["projekttextPruefung"] = "nicht moeglich: " + ex.Message;
-                blockers.Add("Die Pruefung ueber die Projekttexte war nicht moeglich (" + ex.Message + "). Ohne sie wird nicht ersetzt.");
+                report["projekttextPruefung"] = "nicht ausgefuehrt: Projekt hat ungespeicherte Aenderungen";
+                errors.Add(SaveBeforeProjectTexts);
+            }
+            else
+            {
+                CrashGuard.AddTarget(lockTarget);
+                CrashGuard.Step("Projekttexte " + (art == "vorlage" ? "der Vorlage" : "des Bildes") + " '" + name + "' exportieren (ExportProjectTexts)");
+                try
+                {
+                    HashSet<string> withTexts = ProjectTexts.ObjectNamesWithTexts(project, (IEngineeringObject)existing.Ref, name, _options.WorkDir, _log);
+                    List<string> hidden = withTexts.Where(n => !itemNames.Contains(n)).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+                    report["objekteMitTextenNichtImExport"] = hidden;
+                    if (hidden.Count > 0)
+                    {
+                        blockers.Add("Laut Projekttexten hat das Bild Objekte, die im Export fehlen: " + string.Join(", ", hidden) + ".");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (ex is EngineeringSecurityException) throw;
+                    // TIA ist weg: weiterwerfen, damit Tools.Call den Absturz meldet und dieses Bild sperrt.
+                    if (CrashGuard.Caught(ex)) throw;
+                    _log.Write("Projekttext-Pruefung fehlgeschlagen: " + ex);
+                    report["projekttextPruefung"] = "nicht moeglich: " + ex.Message;
+                    blockers.Add("Die Pruefung ueber die Projekttexte war nicht moeglich (" + ex.Message + "). Ohne sie wird nicht ersetzt.");
+                }
             }
 
             report["restrisiko"] = "Objekte ohne Text und ohne Tab-Reihenfolge (z. B. Meldeindikator) erkennt keine der Pruefungen. Vor dem Speichern in TIA ansehen.";

@@ -140,6 +140,7 @@ namespace Herzog.TiaHmi
                     "Arten: bild, vorlage, variablentabelle, textliste, popup, slidein, vbskript, grafikliste, verbindung, zyklus. Gibt es das Objekt schon, wird es ersetzt: dann zeigt die Antwort alle Unterschiede " +
                     "zum aktuellen Stand und prueft bei Bildern und Vorlagen, ob das Objekt Teile hat, die Openness nicht exportiert (Meldeanzeige, Kurven u. a.). " +
                     "Gibt es solche Hinweise, ist Ersetzen gesperrt; dann in der Datei <Name> aendern (bei Bildern <Number> entfernen) und als neues Objekt importieren. " +
+                    "Ersetzen von Bildern und Vorlagen nur bei gespeichertem Projekt: Die Pruefung ueber die Projekttexte kann TIA bei aelteren Bildern beenden. " +
                     "Bei Bildern und Vorlagen zusaetzlich: Systemgrenzen je Bild (Basic: Objekte inkl. Vorlage, Variablen, Systemfunktionen), " +
                     "Systemfunktionen am Ereignis (z. B. SimulateTag nicht an Tasten) mit Parameternamen, Variablen und Zielbilder muessen im HMI existieren. " +
                     "Jeder Fehler dort heisst: kein Freigabe-Code. " +
@@ -579,6 +580,7 @@ namespace Herzog.TiaHmi
                     crashProject = _tia.ProjectPathFor(Str(args, "projekt"));
                     string blocked = _crash.Blocked(crashProject, crashTargets, name);
                     if (blocked != null) throw new ToolException(blocked);
+                    _crash.LoadRiskyLocks(crashProject);
                     if (CrashGuard.WorksAroundObjects(name))
                     {
                         _crash.LoadBadObjects(crashProject, crashTargets);
@@ -717,6 +719,8 @@ namespace Herzog.TiaHmi
                 ? CrashGuard.FirstFailure + " (letzter Schritt: " + CrashGuard.LastStep + ")"
                 : CrashGuard.LastStep;
             project = project ?? _tia.AttachedProjectPath;
+            // Riskante Schritte, die das Werkzeug selbst angemeldet hat (z. B. Projekttext-Export eines Bildes), mit sperren.
+            targets = targets.Concat(CrashGuard.ExtraTargets).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             _log.Write(name + " " + argText + " -> TIA abgestuerzt" + (step != null ? ", zuletzt: " + step : "") + (ex != null ? ": " + ex : "") +
                 (CrashGuard.CaughtException != null ? "\r\n   Abgefangen vorher: " + CrashGuard.CaughtException : ""));
             if (project != null) _crash.Record(project, name, targets, step);

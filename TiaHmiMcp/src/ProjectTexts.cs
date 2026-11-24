@@ -16,6 +16,12 @@ namespace Herzog.TiaHmi
     {
         private static readonly XNamespace X = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
+        // Ziel fuer die Absturzsperre (CrashGuard): je Geraet, Art und Name, unabhaengig von Datei und Aufruf.
+        internal static string LockTarget(string device, string art, string name)
+        {
+            return CrashGuard.ProjectTextsPrefix + (device ?? "") + "/" + (art ?? "") + "/" + (name ?? "");
+        }
+
         // Liefert die Namen der Objekte direkt unter dem Bild (bzw. der Vorlage), zu denen TIA Texte fuehrt.
         public static HashSet<string> ObjectNamesWithTexts(Project project, IEngineeringObject scope, string screenName, string workDir, Log log)
         {
@@ -66,8 +72,10 @@ namespace Herzog.TiaHmi
             {
                 project.ExportProjectTexts(file, source, new List<Language> { source }, categories, new[] { scope });
             }
-            catch (EngineeringException)
+            catch (EngineeringException ex)
             {
+                // Ist TIA schon weg, nicht ein zweites Mal exportieren (ab 0.8.2).
+                if (CrashGuard.IsTiaGone(ex, 0)) throw;
                 Language other = null;
                 foreach (Language l in ls.Languages)
                 {

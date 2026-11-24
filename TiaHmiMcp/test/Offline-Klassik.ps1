@@ -815,6 +815,32 @@ Check ($notes.Count -eq 1 -and $notes[0] -like "Objekt 'Schaltflaeche_3'*") ('0.
 Check ((Call 'CrashGuard' 'ObjectOf' @('Bild ''x'': erstes Objekt holen')) -eq $null) '0.8.1: Schritt ohne Objekt nennt kein Objekt'
 [void]$cgT.GetMethod('Reset').Invoke($null, $null)
 Check (-not (Call 'CrashGuard' 'IsBadObject' @('Schaltflaeche_3'))) '0.8.1: Reset leert die Objektsperre'
+# Ab 0.8.2: Projekttext-Export sperrt je Bild, unabhaengig von Datei, Aufruf und Version (Feld 24.11.2026).
+$ptZiel = Call 'ProjectTexts' 'LockTarget' @('HMI_1', 'bild', 'Startbild')
+Check ($ptZiel -eq 'projekttexte:HMI_1/bild/Startbild') ('0.8.2: Sperrziel Projekttexte: ' + $ptZiel)
+[void]$cgT.GetMethod('Reset').Invoke($null, $null)
+[void](Call 'CrashGuard' 'AddTarget' @($ptZiel)); [void](Call 'CrashGuard' 'AddTarget' @($ptZiel))
+$extra = $cgT.GetProperty('ExtraTargets').GetValue($null, $null)
+Check ($extra.Count -eq 1 -and $extra[0] -eq $ptZiel) '0.8.2: Angemeldetes Ziel steht einmal in ExtraTargets'
+$zPruef = NewList; $zPruef.Add((Targets 'hmi_import_pruefen' '{"art":"bild","datei":"C:\\x\\start_a.xml"}')[0]); $zPruef.Add($ptZiel)
+[void]$cgT.GetMethod('Record').Invoke($cg, (Raw @($proj, 'hmi_import_pruefen', $zPruef, "Projekttexte des Bildes 'Startbild' exportieren (ExportProjectTexts)")))
+[void]$cgT.GetMethod('Reset').Invoke($null, $null)
+Check ($cgT.GetProperty('ExtraTargets').GetValue($null, $null).Count -eq 0) '0.8.2: Reset leert ExtraTargets'
+$zAndereDatei = NewList; $zAndereDatei.Add((Targets 'hmi_import_pruefen' '{"art":"bild","datei":"C:\\x\\start_b.xml"}')[0])
+Check ($null -eq (Blocked $proj $zAndereDatei 'hmi_import_pruefen')) '0.8.2: Pruefung mit anderer Datei laeuft (das Bild sperrt dann die Projekttext-Pruefung)'
+Check ($null -ne (Blocked $proj $zPruef 'hmi_import_pruefen')) '0.8.2: Wortgleicher Aufruf bleibt gesperrt'
+Check ($null -eq (Call 'CrashGuard' 'RiskyCrashedAt' @($ptZiel))) '0.8.2: Ohne LoadRiskyLocks keine Sperre'
+[void]$cgT.GetMethod('LoadRiskyLocks').Invoke($cg, (Raw @('c:\X\PROJEKT.ap21')))
+Check ($null -ne (Call 'CrashGuard' 'RiskyCrashedAt' @('PROJEKTTEXTE:hmi_1/bild/startbild'))) '0.8.2: Projekttext-Sperre fuer das Bild greift (gross/klein egal)'
+Check ($null -eq (Call 'CrashGuard' 'RiskyCrashedAt' @('projekttexte:HMI_1/bild/Anderes'))) '0.8.2: Anderes Bild: keine Sperre'
+[IO.File]::WriteAllText($cgFile, ([IO.File]::ReadAllText($cgFile) -replace '"version":"[^"]*"', '"version":"0.0.1"'), (Utf8NoBom))
+[void]$cgT.GetMethod('LoadRiskyLocks').Invoke($cg, (Raw @($proj)))
+Check ($null -ne (Call 'CrashGuard' 'RiskyCrashedAt' @($ptZiel))) '0.8.2: Projekttext-Sperre gilt auch nach neuer tia-hmi-Version'
+[void]$cgT.GetMethod('LoadRiskyLocks').Invoke($cg, (Raw @('C:\x\Anderes.ap21')))
+Check ($null -eq (Call 'CrashGuard' 'RiskyCrashedAt' @($ptZiel))) '0.8.2: Anderes Projekt: keine Projekttext-Sperre'
+[void]$cgT.GetMethod('Reset').Invoke($null, $null)
+$saveHint = (T 'Importer').GetField('SaveBeforeProjectTexts', $BF).GetValue($null)
+Check ($saveHint -like '*ungespeicherte*speichern*erneut pruefen*') '0.8.2: Hinweis bei ungespeichertem Projekt'
 Check ((Call 'CrashGuard' 'TextSaysGone' @('Access to a disposed object ... TIA Portal has either been disposed or stopped running.')) -eq $true) 'Text "disposed or stopped running" erkannt'
 Check ((Call 'CrashGuard' 'TextSaysGone' @('Variable gibt es nicht')) -eq $false) 'Normale Fehlermeldung: kein Absturz'
 Check ((Call 'UnifiedProps' 'CrashesTia' @($null, 'GmpRelevant')) -and (Call 'UnifiedProps' 'CrashesTia' @($null, 'confirmationtype')) -and (Call 'UnifiedProps' 'CrashesTia' @($null, 'MandatoryCommenting')) -and -not (Call 'UnifiedProps' 'CrashesTia' @($null, 'InitialMinValue'))) 'Gesperrte Attribute: ConfirmationType, GmpRelevant, MandatoryCommenting'

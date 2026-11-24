@@ -50,6 +50,53 @@ namespace Herzog.TiaHmi
             _caughtException = null;
             _badObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             _badNotes = new List<string>();
+            _extraTargets = new List<string>();
+            _riskyLocks = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        // Riskante Einzelschritte (ab 0.8.2). Anlass 24.11.2026 (Feld, KTP700 Basic, Projekt von 2012): hmi_import_pruefen auf ein
+        // vorhandenes Startbild, Project.ExportProjectTexts -> NonRecoverableException, TIA beendet. Die Sperre je Aufruf (Werkzeug und
+        // Argumente) griff nur bei wortgleichem Aufruf: Ein neuer Export unter anderem Dateinamen haette TIA wieder beendet.
+        // Ein Werkzeug meldet vor einem solchen Schritt ein eigenes Ziel an (AddTarget). Stirbt TIA, steht es mit in abstuerze.json.
+        // Diese Ziele gelten ueber Versionen hinweg: Die Ursache liegt im Projekt oder in TIA, nicht in tia-hmi.
+        internal const string ProjectTextsPrefix = "projekttexte:";
+
+        private static volatile List<string> _extraTargets = new List<string>();
+        private static volatile Dictionary<string, string> _riskyLocks = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        public static void AddTarget(string target)
+        {
+            if (!string.IsNullOrEmpty(target) && !_extraTargets.Contains(target)) _extraTargets.Add(target);
+        }
+
+        public static IList<string> ExtraTargets
+        {
+            get { return _extraTargets.AsReadOnly(); }
+        }
+
+        // Zeitpunkt des frueheren Absturzes an diesem riskanten Schritt, sonst null. Vorher LoadRiskyLocks aufrufen.
+        public static string RiskyCrashedAt(string target)
+        {
+            string at;
+            return target != null && _riskyLocks.TryGetValue(target, out at) ? at : null;
+        }
+
+        // Fuellt RiskyCrashedAt fuer dieses Projekt. Vor jedem Aufruf, der riskante Schritte enthalten kann.
+        public void LoadRiskyLocks(string project)
+        {
+            var locks = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (project != null)
+            {
+                foreach (Dictionary<string, object> e in Read())
+                {
+                    if (!string.Equals(Text(e, "projekt"), project, StringComparison.OrdinalIgnoreCase)) continue;
+                    foreach (string t in KnownTargets(e))
+                    {
+                        if (t.StartsWith(ProjectTextsPrefix, StringComparison.OrdinalIgnoreCase) && !locks.ContainsKey(t)) locks[t] = Text(e, "zeit") ?? "?";
+                    }
+                }
+            }
+            _riskyLocks = locks;
         }
 
         public static void Failed(Exception ex)

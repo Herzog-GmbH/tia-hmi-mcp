@@ -19,7 +19,8 @@ namespace Herzog.TiaHmi
             "meldung_anlegen {art: diskret oder analog, name, eigenschaften}. meldung_aendern {art, name, neuerName, eigenschaften}. meldung_loeschen {art, name}. " +
             "eigenschaften Variable: verbindung, plcVariable, datentyp, kommentar, anzeigename, zyklus, startwert oder Openness-Namen. Interne Variable: nur datentyp. " +
             "Bereichsgrenzen: untergrenze.ValueType / obergrenze.ValueType (None, Constant, Tag) und untergrenze.Value / obergrenze.Value (Zahl oder Name einer HMI-Variable). " +
-            "eigenschaften Meldung: ausloeser (Variable), bit, ausloesemodus (OnRisingEdge, OnFallingEdge), klasse, prioritaet, text, infotext, bedingung (analog), grenzwert (analog). Andere Eigenschaften setzt tia-hmi an Meldungen nicht.";
+            "eigenschaften Meldung: ausloeser (Variable), bit, ausloesemodus (OnRisingEdge, OnFallingEdge), klasse, prioritaet, text, infotext, bedingung (analog), grenzwert (analog). " +
+            "text und infotext: einzeilig, als Text (Bearbeitungssprache) oder {\"de-DE\": \"...\", \"en-GB\": \"...\"}. Andere Eigenschaften setzt tia-hmi an Meldungen nicht.";
 
         private static readonly Dictionary<string, string> TagAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -31,9 +32,17 @@ namespace Herzog.TiaHmi
         };
         private static readonly Dictionary<string, string> AlarmAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            { "ausloeser", "RaisedStateTag" }, { "bit", "RaisedStateTagBitNumber" }, { "klasse", "AlarmClass" }, { "prioritaet", "Priority" },
-            { "text", "EventText" }, { "infotext", "InfoText" }, { "bedingung", "Condition" }, { "grenzwert", "ConditionValue" }
+            { "ausloeser", "RaisedStateTag" }, { "bit", "RaisedStateTagBitNumber" }, { "ausloesemodus", "TriggerMode" }, { "klasse", "AlarmClass" }, { "prioritaet", "Priority" },
+            { "text", "EventText" }, { "meldetext", "EventText" }, { "infotext", "InfoText" }, { "bedingung", "Condition" }, { "grenzwert", "ConditionValue" }
         };
+        // Alles, was tia-hmi an Meldungen setzt, sichert und zuruecknimmt. Nur ueber die typisierten Eigenschaften, nie ueber
+        // GetAttribute/SetAttribute (siehe SetAlarm und CaptureAlarm).
+        private static readonly string[] AlarmKeys =
+        {
+            "RaisedStateTag", "RaisedStateTagBitNumber", "TriggerMode", "AlarmClass", "Priority", "EventText", "InfoText", "Condition", "ConditionValue"
+        };
+        // Kennzeichen einer typisierten Sicherung im Journal (ab 0.9.1). Aeltere Eintraege nehmen den allgemeinen Weg.
+        internal const string TypedAlarmSnapshot = "$typisiert";
         // Reihenfolge ist wichtig: Die SPS-Variable braucht zuerst die Verbindung.
         private static readonly string[] TagOrder = { "Connection", "DataType", "PlcTag" };
 
@@ -156,19 +165,31 @@ namespace Herzog.TiaHmi
                 case "meldung_aendern":
                     {
                         string art = Art(op);
+                        // Erst alle Namen pruefen, dann lesen: Ein Tippfehler soll nichts in TIA anfassen.
+                        List<string> keys = AlarmKeysOf(props);
+                        if (keys.Count == 0 && neu == null) throw new ToolException("meldung_aendern: 'eigenschaften' oder 'neuerName' angeben.");
                         object alarm = RequireAlarm(sw, art, name);
-                        undo.Add(Journal.Step("daten_meldung_zurueck", "meldungsart", art, "name", neu ?? name, "alterName", name, "sicherung", UnifiedSnapshot.CaptureObject((IEngineeringObject)alarm)));
+                        CrashGuard.Step("Meldung '" + name + "': Sicherung");
+                        Dictionary<string, object> snapshot = CaptureAlarm(alarm, keys);
+                        undo.Add(Journal.Step("daten_meldung_zurueck", "meldungsart", art, "name", neu ?? name, "alterName", name, "sicherung", snapshot));
+                        CrashGuard.Step("Meldung '" + name + "': aendern");
                         SetAlarm(alarm, props, languages, editing);
-                        if (neu != null) ((IEngineeringObject)alarm).SetAttribute("Name", neu);
+                        if (neu != null)
+                        {
+                            if (!string.Equals(neu, name, StringComparison.Ordinal) && FindAlarm(sw, art, neu) != null) throw new ToolException("Meldung '" + neu + "' gibt es schon.");
+                            SetAlarmName(alarm, neu);
+                        }
                         return "Meldung " + name + " geaendert";
                     }
                 case "meldung_loeschen":
                     {
                         string art = Art(op);
                         object alarm = RequireAlarm(sw, art, name);
-                        undo.Add(Journal.Step("daten_meldung_zurueck", "meldungsart", art, "name", name, "alterName", name, "sicherung", UnifiedSnapshot.CaptureObject((IEngineeringObject)alarm)));
+                        CrashGuard.Step("Meldung '" + name + "': Sicherung");
+                        undo.Add(Journal.Step("daten_meldung_zurueck", "meldungsart", art, "name", name, "alterName", name, "sicherung", CaptureAlarm(alarm, AlarmKeys)));
+                        CrashGuard.Step("Meldung '" + name + "': loeschen");
                         alarm.GetType().GetMethod("Delete").Invoke(alarm, null);
-                        return "Meldung " + name + " geloescht";
+                        return "Meldung " + name + " geloescht (hmi_undo stellt " + string.Join(", ", AlarmKeys) + " wieder her, andere Eigenschaften nicht)";
                     }
                 default:
                     throw new ToolException("aktion '" + action + "' gibt es nicht. Erlaubt: tabelle_anlegen, tabelle_umbenennen, tabelle_loeschen, variable_anlegen, variable_aendern, variable_loeschen, meldung_anlegen, meldung_aendern, meldung_loeschen.");
@@ -213,57 +234,162 @@ namespace Herzog.TiaHmi
         private static void SetAlarm(object target, Dictionary<string, object> props, Dictionary<string, Language> languages, string editing)
         {
             if (props == null) return;
+            string context = CrashGuard.LastStep;
+            foreach (var kv in props)
+            {
+                string key = AlarmKey(kv.Key);
+                CrashGuard.Step(context + " > " + key);
+                SetAlarmValue(target, key, kv.Value, languages, editing, kv.Key);
+            }
+        }
+
+        // Openness-Name zu einem Namen aus "eigenschaften" (deutsch oder Openness, Gross-/Kleinschreibung egal). Unbekannt: Fehler.
+        internal static string AlarmKey(string key)
+        {
+            string alias;
+            if (key != null && AlarmAliases.TryGetValue(key, out alias)) key = alias;
+            string known = key == null ? null : AlarmKeys.FirstOrDefault(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
+            if (known == null) throw new ToolException("Meldung: Eigenschaft '" + key + "' setzt tia-hmi nicht. Erlaubt: ausloeser, bit, ausloesemodus, klasse, prioritaet, text, infotext, bedingung, grenzwert.");
+            return known;
+        }
+
+        internal static List<string> AlarmKeysOf(Dictionary<string, object> props)
+        {
+            var keys = new List<string>();
+            if (props == null) return keys;
+            foreach (string k in props.Keys)
+            {
+                string key = AlarmKey(k);
+                if (keys.Contains(key)) throw new ToolException("Meldung: '" + k + "' steht doppelt in eigenschaften (" + key + ").");
+                keys.Add(key);
+            }
+            return keys;
+        }
+
+        private static void SetAlarmValue(object target, string key, object v, Dictionary<string, Language> languages, string editing, string path)
+        {
             var alarm = (Siemens.Engineering.HmiUnified.HmiAlarm.HmiAlarmCommon.AlarmBase)target;
             var discrete = target as HmiDiscreteAlarm;
             var analog = target as HmiAnalogAlarm;
             var inv = System.Globalization.CultureInfo.InvariantCulture;
-            string context = CrashGuard.LastStep;
-            foreach (var kv in props)
+            switch (key)
             {
-                string key = kv.Key, alias;
-                if (AlarmAliases.TryGetValue(key, out alias)) key = alias;
+                case "RaisedStateTag":
+                    alarm.RaisedStateTag = Convert.ToString(v, inv);
+                    break;
+                case "RaisedStateTagBitNumber":
+                    if (discrete == null) throw new ToolException("bit gibt es nur bei Bitmeldungen (art diskret).");
+                    discrete.RaisedStateTagBitNumber = Convert.ToUInt32(v, inv);
+                    break;
+                case "TriggerMode":
+                    if (discrete == null) throw new ToolException("ausloesemodus gibt es nur bei Bitmeldungen (art diskret).");
+                    discrete.TriggerMode = (Siemens.Engineering.HmiUnified.HmiAlarm.HmiAlarmCommon.HmiDiscreteAlarmTriggerMode)Enum.Parse(
+                        typeof(Siemens.Engineering.HmiUnified.HmiAlarm.HmiAlarmCommon.HmiDiscreteAlarmTriggerMode), Convert.ToString(v, inv), true);
+                    break;
+                case "AlarmClass":
+                    alarm.AlarmClass = Convert.ToString(v, inv);
+                    break;
+                case "Priority":
+                    alarm.Priority = Convert.ToByte(v, inv);
+                    break;
+                case "EventText":
+                    UnifiedProps.SetTexts(alarm.EventText, v, languages, editing, path);
+                    break;
+                case "InfoText":
+                    UnifiedProps.SetTexts(alarm.InfoText, v, languages, editing, path);
+                    break;
+                case "Condition":
+                    if (analog == null) throw new ToolException("bedingung gibt es nur bei Analogmeldungen (art analog).");
+                    analog.Condition = (Siemens.Engineering.HmiUnified.HmiAlarm.HmiAlarmCommon.HmiAlarmCondition)Enum.Parse(
+                        typeof(Siemens.Engineering.HmiUnified.HmiAlarm.HmiAlarmCommon.HmiAlarmCondition), Convert.ToString(v, inv), true);
+                    break;
+                case "ConditionValue":
+                    if (analog == null) throw new ToolException("grenzwert gibt es nur bei Analogmeldungen (art analog).");
+                    analog.ConditionValue = (v is int || v is long) ? (object)Convert.ToInt32(v, inv) : Convert.ToDouble(v, inv);
+                    break;
+                default:
+                    throw new ToolException("Meldung: Eigenschaft '" + path + "' setzt tia-hmi nicht.");
+            }
+        }
+
+        // Feldbefund 26.11.2026 (MTP700 Unified Basic, TIA V21): meldung_aendern mit text endete mit "-PropertyDoesNotExists",
+        // danach war TIA beendet. Die Sicherung davor las ueber GetAttributeInfos/GetAttribute jedes Attribut der Meldung
+        // (darunter AuditClass, EventText1..9 und Unterobjekte bis Tiefe 4), das Zuruecknehmen schrieb alles ueber SetAttribute.
+        // An SetAttribute ist TIA am 15.11.2026 bei Meldungen gestorben, GMP-/Audit-Attribute beenden TIA an Variablen schon beim Lesen.
+        // Darum jetzt nur die Eigenschaften, die tia-hmi setzen kann, und nur ueber die typisierten Eigenschaften.
+        // Texte: alle Sprachen, auch leere, damit das Zuruecknehmen einen neu gesetzten Text wieder leert.
+        internal static Dictionary<string, object> CaptureAlarm(object target, IEnumerable<string> keys)
+        {
+            var alarm = (Siemens.Engineering.HmiUnified.HmiAlarm.HmiAlarmCommon.AlarmBase)target;
+            var discrete = target as HmiDiscreteAlarm;
+            var analog = target as HmiAnalogAlarm;
+            var snap = new Dictionary<string, object> { { TypedAlarmSnapshot, true } };
+            string context = CrashGuard.LastStep;
+            foreach (string key in keys)
+            {
                 CrashGuard.Step(context + " > " + key);
-                object v = kv.Value;
-                switch (key.ToLowerInvariant())
+                switch (key)
                 {
-                    case "raisedstatetag":
-                        alarm.RaisedStateTag = Convert.ToString(v, inv);
+                    case "RaisedStateTag": snap[key] = alarm.RaisedStateTag ?? ""; break;
+                    case "RaisedStateTagBitNumber": if (discrete != null) snap[key] = (long)discrete.RaisedStateTagBitNumber; break;
+                    case "TriggerMode": if (discrete != null) snap[key] = discrete.TriggerMode.ToString(); break;
+                    case "AlarmClass": snap[key] = alarm.AlarmClass ?? ""; break;
+                    case "Priority": snap[key] = (long)alarm.Priority; break;
+                    case "EventText": snap[key] = TextMap(alarm.EventText); break;
+                    case "InfoText": snap[key] = TextMap(alarm.InfoText); break;
+                    case "Condition": if (analog != null) snap[key] = analog.Condition.ToString(); break;
+                    case "ConditionValue":
+                        if (analog != null)
+                        {
+                            object cv = analog.ConditionValue;
+                            if (cv is int || cv is long || cv is short || cv is uint || cv is ushort || cv is byte || cv is sbyte) snap[key] = Convert.ToInt64(cv, System.Globalization.CultureInfo.InvariantCulture);
+                            else if (cv is double || cv is float || cv is decimal) snap[key] = Convert.ToDouble(cv, System.Globalization.CultureInfo.InvariantCulture);
+                            else if (cv != null) snap[key] = Convert.ToString(cv, System.Globalization.CultureInfo.InvariantCulture);
+                        }
                         break;
-                    case "raisedstatetagbitnumber":
-                        if (discrete == null) throw new ToolException("bit gibt es nur bei Bitmeldungen (art diskret).");
-                        discrete.RaisedStateTagBitNumber = Convert.ToUInt32(v, inv);
-                        break;
-                    case "triggermode":
-                    case "ausloesemodus":
-                        if (discrete == null) throw new ToolException("ausloesemodus gibt es nur bei Bitmeldungen (art diskret).");
-                        discrete.TriggerMode = (Siemens.Engineering.HmiUnified.HmiAlarm.HmiAlarmCommon.HmiDiscreteAlarmTriggerMode)Enum.Parse(
-                            typeof(Siemens.Engineering.HmiUnified.HmiAlarm.HmiAlarmCommon.HmiDiscreteAlarmTriggerMode), Convert.ToString(v, inv), true);
-                        break;
-                    case "alarmclass":
-                        alarm.AlarmClass = Convert.ToString(v, inv);
-                        break;
-                    case "priority":
-                        alarm.Priority = Convert.ToByte(v, inv);
-                        break;
-                    case "eventtext":
-                        UnifiedProps.SetTexts(alarm.EventText, v, languages, editing, kv.Key);
-                        break;
-                    case "infotext":
-                        UnifiedProps.SetTexts(alarm.InfoText, v, languages, editing, kv.Key);
-                        break;
-                    case "condition":
-                        if (analog == null) throw new ToolException("bedingung gibt es nur bei Analogmeldungen (art analog).");
-                        analog.Condition = (Siemens.Engineering.HmiUnified.HmiAlarm.HmiAlarmCommon.HmiAlarmCondition)Enum.Parse(
-                            typeof(Siemens.Engineering.HmiUnified.HmiAlarm.HmiAlarmCommon.HmiAlarmCondition), Convert.ToString(v, inv), true);
-                        break;
-                    case "conditionvalue":
-                        if (analog == null) throw new ToolException("grenzwert gibt es nur bei Analogmeldungen (art analog).");
-                        analog.ConditionValue = (v is int || v is long) ? (object)Convert.ToInt32(v, inv) : Convert.ToDouble(v, inv);
-                        break;
-                    default:
-                        throw new ToolException("Meldung: Eigenschaft '" + kv.Key + "' setzt tia-hmi nicht. Erlaubt: ausloeser, bit, ausloesemodus, klasse, prioritaet, text, infotext, bedingung, grenzwert.");
                 }
             }
+            CrashGuard.Step(context);
+            return snap;
+        }
+
+        private static Dictionary<string, object> TextMap(MultilingualText text)
+        {
+            var map = new Dictionary<string, object>();
+            if (text == null) return map;
+            foreach (MultilingualTextItem item in text.Items) map[item.Language.Culture.Name] = item.Text ?? "";
+            return map;
+        }
+
+        // Gegenstueck zu CaptureAlarm. Texte stehen im TIA-Format (<body><p>...) in der Sicherung und gehen unveraendert zurueck.
+        private static void RestoreAlarm(object target, Dictionary<string, object> snap)
+        {
+            var alarm = (Siemens.Engineering.HmiUnified.HmiAlarm.HmiAlarmCommon.AlarmBase)target;
+            foreach (var kv in snap)
+            {
+                if (kv.Key == TypedAlarmSnapshot) continue;
+                CrashGuard.Step("Meldung zuruecknehmen > " + kv.Key);
+                if (kv.Key == "EventText" || kv.Key == "InfoText")
+                {
+                    var map = kv.Value as Dictionary<string, object>;
+                    if (map == null) continue;
+                    MultilingualText text = kv.Key == "EventText" ? alarm.EventText : alarm.InfoText;
+                    foreach (MultilingualTextItem item in text.Items)
+                    {
+                        object old;
+                        if (map.TryGetValue(item.Language.Culture.Name, out old)) item.Text = Convert.ToString(old, System.Globalization.CultureInfo.InvariantCulture) ?? "";
+                    }
+                    continue;
+                }
+                SetAlarmValue(target, kv.Key, kv.Value, null, null, kv.Key);
+            }
+        }
+
+        private static void SetAlarmName(object alarm, string name)
+        {
+            var discrete = alarm as HmiDiscreteAlarm;
+            if (discrete != null) discrete.Name = name;
+            else ((HmiAnalogAlarm)alarm).Name = name;
         }
 
         private static string Art(Dictionary<string, object> op)
@@ -369,10 +495,18 @@ namespace Herzog.TiaHmi
                 case "daten_meldung_zurueck":
                     {
                         string art = (string)step["meldungsart"], old = (string)step["alterName"];
+                        var snap = (Dictionary<string, object>)step["sicherung"];
+                        bool typed = snap.ContainsKey(TypedAlarmSnapshot);
                         object a = FindAlarm(sw, art, name);
                         if (a == null) a = art == "diskret" ? (object)sw.DiscreteAlarms.Create(old) : sw.AnalogAlarms.Create(old);
-                        else if (name != old) ((IEngineeringObject)a).SetAttribute("Name", old);
-                        UnifiedSnapshot.RestoreObject((IEngineeringObject)a, (Dictionary<string, object>)step["sicherung"], old, ctx);
+                        else if (name != old)
+                        {
+                            if (typed) SetAlarmName(a, old);
+                            else ((IEngineeringObject)a).SetAttribute("Name", old);
+                        }
+                        // Sicherungen ab 0.9.1 typisiert. Aeltere Journal-Eintraege enthalten alle Attribute und gehen den allgemeinen Weg.
+                        if (typed) RestoreAlarm(a, snap);
+                        else UnifiedSnapshot.RestoreObject((IEngineeringObject)a, snap, old, ctx);
                         break;
                     }
                 default:

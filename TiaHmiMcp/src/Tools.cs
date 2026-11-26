@@ -342,13 +342,17 @@ namespace Herzog.TiaHmi
 
                 Tool("hmi_unified_skript",
                     "Globale Skriptmodule von WinCC Unified (Projektfunktionen): aktion liste, lesen {modul}, schreiben {modul, code, global} (legt an oder ersetzt das ganze Modul). " +
-                    "code: JavaScript mit export function Name(...) { ... }. global: globaler Definitionsbereich, optional. Rueckgaengig mit hmi_undo; ein neu angelegtes Modul bleibt dann leer stehen, Openness kann Module nicht loeschen. Das Projekt wird NICHT gespeichert.",
+                    "Aufbau: globaler Definitionsbereich (Variablen, Hilfsfunktionen ohne export), eine Bereichsgrenze, dahinter nur export function / export async function, jede wird eine Projektfunktion. " +
+                    "code: die export functions, global: der globale Bereich. Oder das ganze Modul in code, so wie lesen es liefert (mit Bereichsgrenze) oder mit Hilfsfunktionen vor der ersten export function. " +
+                    "Hilfsfunktionen zwischen den export functions lehnt tia-hmi ab (TIA machte sie zu Projektfunktionen). Nach dem Schreiben liest tia-hmi zurueck und prueft den Aufbau " +
+                    "(eine Grenze, globaler Bereich wie geschickt, dieselben Projektfunktionen), sonst nimmt es zurueck. lesen nennt den Aufbau in 'aufbau'. " +
+                    "Rueckgaengig mit hmi_undo; ein neu angelegtes Modul bleibt dann leer stehen, Openness kann Module nicht loeschen. Das Projekt wird NICHT gespeichert.",
                     Schema(new Dictionary<string, object>
                     {
                         { "aktion", EnumProp("Was zu tun ist.", "liste", "lesen", "schreiben") },
                         { "modul", Prop("string", "Name des Moduls.") },
-                        { "code", Prop("string", "JavaScript des Moduls.") },
-                        { "global", Prop("string", "Optional: globaler Definitionsbereich.") },
+                        { "code", Prop("string", "Projektfunktionen (export function ...) oder das ganze Modul wie aus lesen.") },
+                        { "global", Prop("string", "Optional: globaler Definitionsbereich (Variablen, Hilfsfunktionen ohne export).") },
                         { "hmi", hmiUnified },
                         { "projekt", projekt }
                     }, new[] { "aktion" }), false, false),

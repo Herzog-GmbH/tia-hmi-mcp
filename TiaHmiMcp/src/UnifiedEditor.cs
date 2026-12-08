@@ -42,7 +42,9 @@ namespace Herzog.TiaHmi
             "objekte_verschieben {dx, dy, objekte: [Namen] oder \"alle\"}. " +
             "ereignis_setzen {objekt (leer = Bild), ereignis (klicken, druecken, loslassen, aufbau, abbau oder Openness-Name), skript, global, async}. ereignis_loeschen {objekt, ereignis}. " +
             "parameter_setzen {objekt (Widget oder Faceplate), parameter, und entweder wert oder variable oder skript}: wert ersetzt eine vorhandene Anbindung. " +
-            "Bei Faceplates wird variable verschaltet (Variablenschnittstelle); anbindung \"dynamisierung\" bindet stattdessen wie bei Widgets. " +
+            "Zahlen werden in den Datentyp des Parameters umgewandelt (z. B. Int, UInt), passt der Wert nicht, nennt der Fehler den Typ. " +
+            "Text-Parameter von Faceplates: wert als Text gilt nur fuer die Bearbeitungssprache, wert {\"de-DE\": ..., \"en-GB\": ...} setzt je Sprache. " +
+            "Bei Faceplates wird variable verschaltet (Variablenschnittstelle, der Variablenname steht danach als Wert im Parameter); anbindung \"dynamisierung\" bindet stattdessen wie bei Widgets. " +
             "Skripte mehrzeilig uebergeben, eine Anweisung je Zeile, Bloecke eingerueckt: So stehen sie in TIA, und Fehler nennen die richtige Zeile. " +
             "widget_erneuern {objekt, widgetTyp}: Widget neu anlegen, Lage und Werte bleiben, Anbindungen, wenn der Server sie vor dem Update sichern konnte. Noetig, wenn hmi_uebersetzen 'passen nicht zueinander' meldet. " +
             "bild_aendern {eigenschaften}. bild_umbenennen {neuerName}. bild_loeschen {} (nur allein im Aufruf). " +
@@ -69,6 +71,7 @@ namespace Herzog.TiaHmi
         {
             public HmiScreen Screen;
             public HmiSoftware Software;
+            public Project Project;
             public UnifiedScreenRef Ref;
             public Dictionary<string, Language> Languages = new Dictionary<string, Language>(StringComparer.OrdinalIgnoreCase);
             public string EditingCulture;
@@ -104,7 +107,7 @@ namespace Herzog.TiaHmi
             WidgetContext.Project = ProjectPath(project);
             WidgetContext.Hmi = device.SoftwareName;
             UnifiedScreenRef target = Unified.FindScreen(sw, bild, ordner);
-            var run = new Run { Screen = target.Screen, Software = sw, Ref = target };
+            var run = new Run { Screen = target.Screen, Software = sw, Ref = target, Project = project };
             FillLanguages(project, run.Languages, out run.EditingCulture);
 
             var result = new Dictionary<string, object> { { "projekt", project.Name }, { "hmi", device.SoftwareName }, { "bild", target.Name }, { "ordner", target.Folder } };
@@ -152,7 +155,8 @@ namespace Herzog.TiaHmi
                     {
                         foreach (Dictionary<string, object> op in ops)
                         {
-                            step = Text(op, "aktion") + " " + (Text(op, "objekt") ?? Text(op, "name") ?? "");
+                            // Mit Parametername: Scheitert einer von mehreren parameter_setzen, nimmt TIA alle zurueck (Feldbefund 08.12.2026, 4.1).
+                            step = Text(op, "aktion") + " " + (Text(op, "objekt") ?? Text(op, "name") ?? "") + (Text(op, "parameter") != null ? "." + Text(op, "parameter") : "");
                             CrashGuard.Step(step);
                             Execute(run, op);
                         }
@@ -541,19 +545,45 @@ namespace Herzog.TiaHmi
             if (mode != null && mode != "verschaltung" && mode != "dynamisierung") throw new ToolException("anbindung: verschaltung oder dynamisierung.");
             if (tag != null && item is HmiFaceplateContainer && mode != "dynamisierung")
             {
-                // Variablenschnittstelle eines Faceplates: verschalten statt dynamisieren (Punkt 32).
+                // Variablenschnittstelle eines Faceplates (Punkt 32). Bis 0.9.1 per TagParameterDynamization: TIA nahm sie an, verschaltet war danach
+                // nichts (Feldbefund 08.12.2026, Punkt 3). Von Hand verschaltete Faceplates tragen den Variablennamen als Wert des Parameters,
+                // und genau das hat im Feld funktioniert. Deshalb jetzt so, ohne Dynamisierung.
                 CheckTag(run, tag);
-                UnifiedProps.SetTagParameter(dyns, parameter, tag);
+                object current = UnifiedProps.Member(p, "Value");
+                if (FaceplateParams.LooksLikeText(current))
+                {
+                    throw new ToolException(name + "." + parameter + " ist ein Text-Parameter, keine Variablenschnittstelle. Text mit wert setzen, " +
+                        "an eine Variable binden mit anbindung \"dynamisierung\".");
+                }
+                if (current != null && !(current is string))
+                {
+                    throw new ToolException(name + "." + parameter + " ist eine Eigenschaft vom Typ " + FaceplateParams.TypeName(current.GetType()) +
+                        ", keine Variablenschnittstelle. Festen Wert mit wert setzen, an eine Variable binden mit anbindung \"dynamisierung\".");
+                }
+                int removed = 0;
+                foreach (DynamizationBase x in dyns.Cast<DynamizationBase>().ToList())
+                {
+                    x.Delete();
+                    removed++;
+                }
+                if (removed > 0) run.Warnings.Add(name + "." + parameter + ": alte Anbindung entfernt, jetzt verschaltet mit " + tag + ".");
+                try
+                {
+                    p.GetType().GetProperty("Value").SetValue(p, tag, null);
+                }
+                catch (Exception ex)
+                {
+                    if (CrashGuard.IsTiaGone(ex, 0)) throw;
+                    throw new ToolException(name + "." + parameter + ": TIA verschaltet " + tag + " nicht (" + UnifiedProps.Innermost(ex) + "). Bitte in TIA verschalten: Faceplate-Instanz markieren, Eigenschaften > Schnittstelle.");
+                }
                 run.Done.Add(name + "." + parameter + " mit " + tag + " verschaltet");
-                run.Warnings.Add(name + "." + parameter + ": Verschaltung ueber Openness ist neu (0.8.0) und noch nicht an einem echten Faceplate geprueft. Bitte in TIA ansehen. " +
-                    "Lehnt TIA ab, mit anbindung \"dynamisierung\" probieren (fuer Eigenschaften der Schnittstelle) oder in TIA verschalten.");
-                object capturedDyns = dyns;
-                string want = tag;
+                object captured = p;
                 run.Checks.Add(new KeyValuePair<Func<object>, KeyValuePair<string, object>>(() =>
                 {
-                    var d = ((DynamizationBaseComposition)capturedDyns).Find(parameter) as TagParameterDynamization;
-                    return d == null ? "keine Verschaltung" : d.DynamicTagName;
-                }, new KeyValuePair<string, object>(name + "." + parameter + " Verschaltung", want)));
+                    string now = Convert.ToString(UnifiedProps.Member(captured, "Value"), CultureInfo.InvariantCulture);
+                    return string.IsNullOrEmpty(now) ? "keine Verschaltung" : now;
+                }, new KeyValuePair<string, object>(name + "." + parameter + " Verschaltung", tag)));
+                AddUnboundCheck(run, dyns, name + "." + parameter, null);
             }
             else if (tag != null)
             {
@@ -580,11 +610,25 @@ namespace Herzog.TiaHmi
                     removed++;
                 }
                 if (removed > 0) run.Warnings.Add(name + "." + parameter + ": Anbindung entfernt, es gilt jetzt der feste Wert.");
-                SetParameterValue(p, wert);
-                run.Done.Add(name + "." + parameter + " = " + wert);
-                object captured = p;
-                run.Checks.Add(new KeyValuePair<Func<object>, KeyValuePair<string, object>>(() => UnifiedProps.Member(captured, "Value"), new KeyValuePair<string, object>(name + "." + parameter, wert)));
-                AddUnboundCheck(run, dyns, name + "." + parameter, null);
+                string what = name + "." + parameter;
+                var texts = wert as Dictionary<string, object>;
+                if (texts != null && item is HmiFaceplateContainer)
+                {
+                    FaceplateText(run, p, texts, what);
+                }
+                else
+                {
+                    object set = FaceplateParams.Apply(p, wert, what);
+                    run.Done.Add(what + " = " + FaceplateParams.Describe(wert));
+                    object captured = p;
+                    run.Checks.Add(new KeyValuePair<Func<object>, KeyValuePair<string, object>>(() => UnifiedProps.Member(captured, "Value"), new KeyValuePair<string, object>(what, set)));
+                    if (item is HmiFaceplateContainer && wert is string && FaceplateParams.LooksLikeText(set == null ? null : UnifiedProps.Member(p, "Value")) && run.Languages.Count > 1)
+                    {
+                        run.Warnings.Add(what + ": Text nur in der Bearbeitungssprache " + run.EditingCulture + " gesetzt, die anderen Sprachen bleiben, wie sie sind. " +
+                            "Alle Sprachen: wert als {\"de-DE\": \"...\", \"en-GB\": \"...\"}.");
+                    }
+                }
+                AddUnboundCheck(run, dyns, what, null);
             }
         }
 
@@ -764,14 +808,52 @@ namespace Herzog.TiaHmi
             run.Done.Add(NameOf(owner) + (eig != null ? "." + eig : " Ereignis " + ev) + ": Skripttext geaendert");
         }
 
-        internal static void SetParameterValue(object parameter, object wert)
+        // Text eines Faceplate-Parameters in mehreren Sprachen. TIA kennt dort nur den Text der Bearbeitungssprache, darum wird sie je Kultur
+        // umgestellt und danach zurueckgesetzt (Feldbefund 08.12.2026, Punkt 1). Kontrolle je Kultur, nicht ueber ToString.
+        // Die Sicherung fuer hmi_undo (Save) kennt nur den Text der Bearbeitungssprache. Vor dem Schreiben die Texte der anderen
+        // betroffenen Sprachen dazulegen, damit hmi_undo alle zuruecknimmt. Die Bearbeitungssprache nimmt den Wert aus der Sicherung.
+        private static void RememberTexts(Run run, object p, Dictionary<string, object> texts, string what)
         {
-            object cur = UnifiedProps.Member(parameter, "Value");
-            object value = wert;
-            if (wert is int || wert is long || wert is decimal) value = Convert.ToDouble(wert, CultureInfo.InvariantCulture);
-            if (cur is string) value = Convert.ToString(wert, CultureInfo.InvariantCulture);
-            if (cur is bool && !(wert is bool)) value = Convert.ToBoolean(wert, CultureInfo.InvariantCulture);
-            parameter.GetType().GetProperty("Value").SetValue(parameter, value, null);
+            string item = what.Substring(0, what.LastIndexOf('.')), parameter = what.Substring(what.LastIndexOf('.') + 1);
+            Dictionary<string, object> step = run.Undo.LastOrDefault(u => (string)u["art"] == "objekt_zurueck" && string.Equals(u["name"] as string, item, StringComparison.OrdinalIgnoreCase));
+            var snap = step == null ? null : step["sicherung"] as Dictionary<string, object>;
+            var rows = snap == null || !snap.ContainsKey("iface") ? null : snap["iface"] as IEnumerable;
+            if (rows == null) return;
+            Dictionary<string, object> row = rows.Cast<object>().OfType<Dictionary<string, object>>().FirstOrDefault(r => (string)r["name"] == parameter);
+            if (row == null) return;
+            var saved = row.ContainsKey("texte") ? (Dictionary<string, object>)row["texte"] : new Dictionary<string, object>();
+            List<Language> others = texts.Keys.Where(k => run.Languages.ContainsKey(k) && !saved.ContainsKey(run.Languages[k].Culture.Name))
+                .Select(k => run.Languages[k]).Where(l => l.Culture.Name != run.EditingCulture).ToList();
+            foreach (var kv in FaceplateParams.CaptureTexts(run.Project, p, others)) saved[kv.Key] = kv.Value;
+            if (!saved.ContainsKey(run.EditingCulture)) saved[run.EditingCulture] = FaceplateParams.Plain(row.ContainsKey("wert") ? row["wert"] : null) ?? "";
+            row["texte"] = saved;
+        }
+
+        private static void FaceplateText(Run run, object p, Dictionary<string, object> texts, string what)
+        {
+            object current = UnifiedProps.Member(p, "Value");
+            if (current != null && !(current is string))
+            {
+                throw new ToolException(what + ": Ein Objekt als wert geht nur bei Text-Parametern. Dieser Parameter ist " + FaceplateParams.TypeName(current.GetType()) + ".");
+            }
+            if (texts.Count == 0) throw new ToolException(what + ": wert {} ist leer. Erwartet {\"de-DE\": \"...\", \"en-GB\": \"...\"}.");
+            foreach (string k in texts.Keys)
+            {
+                if (!run.Languages.ContainsKey(k)) throw new ToolException(what + ": Sprache '" + k + "' ist keine aktive Projektsprache. Vorhanden: " + string.Join(", ", run.Languages.Keys) + ".");
+            }
+            RememberTexts(run, p, texts, what);
+            FaceplateParams.WriteTexts(run.Project, p, run.Languages, texts, what, false);
+            run.Done.Add(what + " = " + FaceplateParams.Describe(texts));
+            foreach (var kv in texts)
+            {
+                Language lang = run.Languages[kv.Key];
+                object captured = p;
+                Project project = run.Project;
+                run.Checks.Add(new KeyValuePair<Func<object>, KeyValuePair<string, object>>(() => FaceplateParams.ReadText(project, captured, lang),
+                    new KeyValuePair<string, object>(what + " (" + lang.Culture.Name + ")", kv.Value)));
+            }
+            List<string> missing = run.Languages.Keys.Where(k => !texts.Keys.Any(t => string.Equals(t, k, StringComparison.OrdinalIgnoreCase))).ToList();
+            if (missing.Count > 0) run.Warnings.Add(what + ": " + string.Join(", ", missing) + " nicht angegeben, dort bleibt der bisherige Text.");
         }
 
         private HmiCustomWidgetContainer Renew(Run run, HmiCustomWidgetContainer widget, string reason)

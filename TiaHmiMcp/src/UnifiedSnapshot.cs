@@ -386,12 +386,24 @@ namespace Herzog.TiaHmi
                     var dyns = UnifiedProps.Member(p, "Dynamizations") as DynamizationBaseComposition;
                     if (dyns != null) RestoreDynamizations(dyns, Get(row, "dyn") as IEnumerable, name + "." + pn, ctx);
                     object value = Get(row, "wert");
+                    // Faceplate-Text in mehreren Sprachen geschrieben (ab 0.9.2): je Sprache zuruecksetzen, ueber die Bearbeitungssprache.
+                    var texte = Get(row, "texte") as Dictionary<string, object>;
+                    Project project = texte == null ? null : FaceplateParams.ProjectOf(item);
+                    if (project != null)
+                    {
+                        Dictionary<string, Language> languages = FaceplateParams.Languages(project);
+                        var known = texte.Where(kv => languages.ContainsKey(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
+                        foreach (string gone in texte.Keys.Where(k => !languages.ContainsKey(k))) ctx.Warnings.Add(name + "." + pn + ": Sprache " + gone + " ist keine aktive Projektsprache mehr, ihr Text bleibt.");
+                        FaceplateParams.WriteTexts(project, p, languages, known, name + "." + pn, true);
+                        value = null;
+                    }
                     if (value != null)
                     {
                         try
                         {
                             object cur = UnifiedProps.Member(p, "Value");
-                            if (!Equals(Encode(cur, 0), value)) p.GetType().GetProperty("Value").SetValue(p, cur is double || cur is float ? (object)Convert.ToDouble(value, CultureInfo.InvariantCulture) : value, null);
+                            // Im Typ des Parameters: Die Sicherung haelt Ganzzahlen als long, ein Int16-Parameter nimmt das nicht an (Feldbefund 08.12.2026).
+                            if (!Equals(Encode(cur, 0), value)) p.GetType().GetProperty("Value").SetValue(p, FaceplateParams.Convert(cur, value, name + "." + pn), null);
                         }
                         catch (Exception ex)
                         {

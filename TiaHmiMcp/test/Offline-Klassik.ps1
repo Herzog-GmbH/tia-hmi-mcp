@@ -1002,6 +1002,58 @@ Check ((Call 'OpcUaXml' 'ConcernsInterface' @($row, 'Machine')) -eq $false) 'OPC
 Check ((Call 'OpcUaXml' 'ConcernsInterface' @('PLC_1/General warnings: Inputs or outputs are used that do not exist', 'MachineData')) -eq $false) 'OPC UA: andere Warnung gehoert nicht dazu'
 Check ((Call 'OpcUaXml' 'Hash' @('abc')) -eq (Call 'OpcUaXml' 'Hash' @('abc')) -and (Call 'OpcUaXml' 'Hash' @('abc')) -ne (Call 'OpcUaXml' 'Hash' @('abd'))) 'OPC UA: Hash fuer die Konfliktpruefung von hmi_undo'
 
+# ---------- 20. Feldbefund 08.12.2026 (ab 0.9.2): Faceplate-Parameter ----------
+Write-Output ''
+Write-Output '--- 20. Feldbefund 08.12.2026: Faceplate-Parameter ---'
+function Conv($cur, $wert) {
+    try { return @{ V = (Call 'FaceplateParams' 'Convert' @($cur, $wert, 'FP.P')); E = $null } }
+    catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; return @{ V = $null; E = $e.Message } }
+}
+$r = Conv ([int16]0) ([int]3)
+Check ($r.V -is [int16] -and $r.V -eq 3) 'P2: JSON-Zahl 3 an Int16-Parameter wird Int16 (bis 0.9.1 Double, TIA lehnte ab)'
+$r = Conv ([uint16]0) '3'
+Check ($r.V -is [uint16] -and $r.V -eq 3) 'P2: Text "3" an UInt16-Parameter wird UInt16'
+$r = Conv ([byte]0) ([long]21)
+Check ($r.V -is [byte] -and $r.V -eq 21) 'P2: Einheit 21 an Byte-Parameter'
+$r = Conv ([uint16]0) ([int]70000)
+Check ($null -eq $r.V -and $r.E -like '*FP.P*ausserhalb*UInt16*0 bis 65535*') 'P2: ausserhalb des Bereichs: Fehler nennt Parameter, Typ und Bereich'
+$r = Conv ([int16]0) ([double]2.5)
+Check ($null -eq $r.V -and $r.E -like '*Ganzzahl*Int16*') 'P2: 2.5 an Int16 wird abgelehnt statt gerundet'
+$r = Conv ([int16]0) 'abc'
+Check ($null -eq $r.V -and $r.E -like '*erwartet eine Zahl*Int16 (Int)*"abc"*') 'P2: Text an Zahl-Parameter: Fehler nennt den erwarteten Typ'
+$r = Conv ([single]0) '2,5'
+Check ($r.V -is [single] -and $r.V -eq 2.5) 'P2: Real-Parameter nimmt "2,5" mit Komma'
+$r = Conv ([double]0) ([int]4)
+Check ($r.V -is [double] -and $r.V -eq 4) 'P2: LReal-Parameter wie bisher Double'
+$r = Conv $null ([int]4)
+Check ($r.V -is [double]) 'Widget-Parameter ohne Wert: Zahl wie bis 0.9.1 als Double'
+$r = Conv $false 'true'
+Check ($r.V -is [bool] -and $r.V -eq $true) 'Bool-Parameter nimmt "true"'
+$r = Conv $false ([int]1)
+Check ($r.V -is [bool] -and $r.V -eq $true) 'Bool-Parameter nimmt 1'
+$r = Conv $false 'vielleicht'
+Check ($r.E -like '*erwartet Boolean*') 'Bool-Parameter: anderer Text abgelehnt'
+$r = Conv '' 'Einheiten'
+Check ($r.V -eq 'Einheiten') 'Text-Parameter: Text bleibt Text'
+$map = New-Object 'System.Collections.Generic.Dictionary[string,object]'
+$map['de-DE'] = 'Position DE'; $map['en-GB'] = 'Position EN'
+$r = Conv ([int16]0) $map
+Check ($null -eq $r.V -and $r.E -like '*Objekt als wert*Text-Parametern*Int16*') 'P1: Objekt an Zahl-Parameter abgelehnt statt ToString geschrieben'
+$r = Conv '' ([object[]]@(1, 2))
+Check ($null -eq $r.V -and $r.E -like '*Liste*') 'Liste als wert abgelehnt'
+# SameValue kennt Openness-Typen (MultilingualText, Color): nur mit den Openness-DLLs pruefbar. Sie werden nur geladen, nicht aufgerufen.
+if ($OpennessDir -and (Test-Path (Join-Path $OpennessDir 'Siemens.Engineering.Base.dll'))) {
+    foreach ($dll in 'Siemens.Engineering.Base.dll', 'Siemens.Engineering.WinCCUnified.dll') { [void][Reflection.Assembly]::LoadFrom((Join-Path $OpennessDir $dll)) }
+    Check ((Call 'UnifiedProps' 'SameValue' @($map, 'System.Collections.Generic.Dictionary`2[System.String,System.Object]')) -eq $false) 'P1: Kontrolle meldet Objekt gegen Text als Abweichung (bis 0.9.1 ToString gegen ToString)'
+    Check ((Call 'UnifiedProps' 'SameValue' @([int16]3, [int16]3)) -eq $true -and (Call 'UnifiedProps' 'SameValue' @([int16]3, [int16]4)) -eq $false) 'P2: Kontrolle vergleicht Int16-Werte'
+} else {
+    Write-Output 'Uebersprungen: SameValue (ohne -OpennessDir)'
+}
+Check ((Call 'FaceplateParams' 'Describe' @($map)) -eq '{de-DE: Position DE, en-GB: Position EN}') 'P1: geaendert zeigt die Texte je Sprache statt des Typnamens'
+Check ((Call 'FaceplateParams' 'LooksLikeText' @($projectText)) -eq $true -and (Call 'FaceplateParams' 'LooksLikeText' @('Tag_1')) -eq $false) 'P1: Faceplate-Text an ProjectText-XML erkannt, Variablenname nicht'
+Check ((Call 'FaceplateParams' 'Plain' @($projectText)) -eq 'Start') 'P1: Klartext aus ProjectText-XML'
+Check ((Call 'FaceplateParams' 'TypeName' @([uint16])) -eq 'UInt16 (UInt/Word)') 'Typname mit SPS-Namen'
+
 Write-Output ''
 Write-Output ('Ergebnis: ' + $script:ok + ' OK, ' + $script:bad + ' Fehler. Dateien: ' + $out)
 if ($script:bad -gt 0) { exit 1 }

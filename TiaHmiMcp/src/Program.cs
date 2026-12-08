@@ -19,7 +19,7 @@ namespace Herzog.TiaHmi
 {
     internal static class Program
     {
-        internal const string Version = "0.9.1";
+        internal const string Version = "0.9.2";
 
         private static string _opennessDir;
 

@@ -228,7 +228,7 @@ namespace Herzog.TiaHmi
                     "Liest ein WinCC-Unified-Bild mit allen Bildobjekten als JSON: Typ, Name, Lage (x, y), Groesse, Texte je Sprache, " +
                     "Variablenanbindung (Dynamisierung), Ereignisse (Skripte), bei dynamischen Widgets (dynamisches SVG, HmiCustomWidgetContainer) die Parameter mit Wert und Anbindung, " +
                     "und wichtige Eigenschaften (Openness-Namen); mit alleEigenschaften alle einfachen Attribute. " +
-                    "Bei Faceplates die schnittstelle (Eigenschaften mit Wert, Variablen mit Verschaltung), bei Linien punkte. " +
+                    "Bei Faceplates die schnittstelle (Eigenschaften mit Wert und datentyp, Variablen mit Verschaltung, Texte zusaetzlich als texte je Sprache), bei Linien punkte. " +
                     "Legt das JSON im Arbeitsordner ab (export), ein Objekt je Zeile, gut fuer Grep. Aendert nichts. Unified-Bilder haben in Openness V21 keinen XML-Export. " +
                     "So zeigt man ein vorhandenes Bild, das in TIA nicht offen ist: vorschau true schreibt aus dem gelesenen Stand ein SVG (vorschauBild), mit echtem Hintergrund, echter Lage, Farben und Textausrichtung.",
                     Schema(new Dictionary<string, object>
@@ -1134,7 +1134,7 @@ namespace Herzog.TiaHmi
             HmiDevice device = Hmi.SelectUnified(Hmi.FindDevices(project), Str(args, "hmi"));
 
             UnifiedScreenRef screen = Unified.FindScreen(device.UnifiedSoftware, name, Str(args, "ordner"));
-            Dictionary<string, object> data = Unified.ReadScreen(screen, all);
+            Dictionary<string, object> data = Unified.ReadScreen(screen, all, true);
             data["projekt"] = project.Name;
             data["hmi"] = device.SoftwareName;
             // Feldbefund 13.11.2026, Punkt 31: Projekte, in denen der Assistent keine Variablen sehen soll, und gezieltes Lesen.

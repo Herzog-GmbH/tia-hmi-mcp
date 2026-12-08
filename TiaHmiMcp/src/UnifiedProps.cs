@@ -429,6 +429,9 @@ namespace Herzog.TiaHmi
                 if (map != null) return map.All(kv => now.ContainsKey(kv.Key) && Equals(Unified.PlainText(kv.Value as string), now[kv.Key]));
                 return now.Values.Contains(Unified.PlainText(expected as string));
             }
+            // Ein Objekt {Kultur: Text} gegen einen einfachen Wert: Bis 0.9.1 verglich das ToString mit ToString und meldete Erfolg,
+            // obwohl der Typname im Projekt stand (Feldbefund 08.12.2026).
+            if (expected is Dictionary<string, object>) return false;
             if (actual is DrawingColor)
             {
                 DrawingColor c;

@@ -196,7 +196,49 @@ namespace Herzog.TiaHmi
 
         // ---------- Ein Bild lesen ----------
 
-        public static Dictionary<string, object> ReadScreen(UnifiedScreenRef s, bool all)
+        // Texte von Faceplate-Parametern, die ReadScreen danach in allen Sprachen nachliest (Zeile der Schnittstelle, Parameter).
+        [ThreadStatic] private static List<KeyValuePair<Dictionary<string, object>, object>> _faceplateTexts;
+
+        // allLanguages: Faceplate-Texte in allen Projektsprachen lesen. TIA liefert sie nur in der Bearbeitungssprache, darum wird
+        // diese je Sprache kurz umgestellt und danach zurueckgesetzt (Feldbefund 26.11.2026, 3.6, und 08.12.2026).
+        public static Dictionary<string, object> ReadScreen(UnifiedScreenRef s, bool all, bool allLanguages = false)
+        {
+            _faceplateTexts = allLanguages ? new List<KeyValuePair<Dictionary<string, object>, object>>() : null;
+            try
+            {
+                Dictionary<string, object> result = ReadScreenCore(s, all);
+                if (_faceplateTexts != null && _faceplateTexts.Count > 0) AddFaceplateTexts(s.Screen, result, _faceplateTexts);
+                return result;
+            }
+            finally
+            {
+                _faceplateTexts = null;
+            }
+        }
+
+        private static void AddFaceplateTexts(HmiScreen screen, Dictionary<string, object> result, List<KeyValuePair<Dictionary<string, object>, object>> found)
+        {
+            Project project = FaceplateParams.ProjectOf(screen);
+            if (project == null) return;
+            try
+            {
+                if (project.LanguageSettings.ActiveLanguages.Count < 2) return;
+                CrashGuard.Step("Bild '" + screen.Name + "': Faceplate-Texte in allen Sprachen (Bearbeitungssprache umstellen)");
+                List<Dictionary<string, object>> texts = FaceplateParams.ReadTexts(project, found.Select(f => f.Value).ToList());
+                for (int i = 0; i < found.Count; i++)
+                {
+                    if (texts[i].Count > 0) found[i].Key["texte"] = texts[i];
+                }
+            }
+            catch (Exception ex)
+            {
+                CrashGuard.Failed(ex);
+                if (CrashGuard.IsTiaGone(ex, 0)) throw;
+                result["hinweisTexte"] = "Faceplate-Texte nur in der Bearbeitungssprache gelesen: " + UnifiedProps.Innermost(ex);
+            }
+        }
+
+        private static Dictionary<string, object> ReadScreenCore(UnifiedScreenRef s, bool all)
         {
             HmiScreen screen = s.Screen;
             var result = new Dictionary<string, object> { { "name", screen.Name }, { "ordner", s.Folder } };
@@ -349,9 +391,11 @@ namespace Herzog.TiaHmi
                     object v = p.Value;
                     // Texte kommen als <?xml ...><ProjectText><body><p>..</p></body></ProjectText>.
                     var s = v as string;
+                    if (s != null && _faceplateTexts != null && FaceplateParams.LooksLikeText(s)) _faceplateTexts.Add(new KeyValuePair<Dictionary<string, object>, object>(row, p));
                     if (s != null && s.IndexOf('<') >= 0) return PlainText(s);
                     return Simple(v, 1);
                 });
+                Try(row, "datentyp", () => { object v = p.Value; return v == null || v is string ? null : FaceplateParams.TypeName(v.GetType()); });
                 List<object> dyn = DynamizationRows(p.Dynamizations, sw);
                 if (dyn.Count > 0)
                 {

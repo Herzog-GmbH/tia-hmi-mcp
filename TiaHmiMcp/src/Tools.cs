@@ -109,8 +109,14 @@ namespace Herzog.TiaHmi
                 Tool("hmi_geraete",
                     "Listet die HMI-Geraete im offenen TIA-Projekt: Name, Geraet, Typ (Bestellnummer/Version) und Art (classic oder unified), dazu projektsprachen und bearbeitungssprache (Texte gehen nur in aktive Projektsprachen). " +
                     "Bei classic zusaetzlich Generation, Grenzen je Bild (Objekte, Variablen, Systemfunktionen; nur Basic Panels), Bildaufloesung und HMI-Verbindungen. " +
-                    "classic (Basic, Comfort, Advanced): weiter mit hmi_liste und hmi_export. unified: weiter mit hmi_unified_liste und hmi_unified_lesen.",
-                    Schema(new Dictionary<string, object> { { "projekt", projekt } }, new string[0])),
+                    "classic (Basic, Comfort, Advanced): weiter mit hmi_liste und hmi_export. unified: weiter mit hmi_unified_liste und hmi_unified_lesen. " +
+                    "Mit bearbeitungssprache wird die Bearbeitungssprache des Projekts umgestellt (wie Extras > Einstellungen in TIA), aendert keine Inhalte und ist kein Schritt fuer hmi_undo: " +
+                    "zurueck mit dem Wert aus vorher. Fuer Faceplate-Texte nicht noetig, parameter_setzen nimmt wert {\"de-DE\": ..., \"en-GB\": ...}.",
+                    Schema(new Dictionary<string, object>
+                    {
+                        { "projekt", projekt },
+                        { "bearbeitungssprache", Prop("string", "Optional: Kultur einer aktiven Projektsprache, z. B. en-GB. Stellt die Bearbeitungssprache um.") }
+                    }, new string[0])),
 
                 Tool("hmi_liste",
                     "Listet Objekte eines classic-HMI mit Ordnerpfad: Bilder, Bildvorlagen, Variablentabellen (mit Anzahl Variablen), Textlisten, Grafiklisten, Popups, Slide-ins, VB-Skripte, Verbindungen, Zyklen. " +
@@ -828,8 +834,12 @@ namespace Herzog.TiaHmi
 
         private List<object> Geraete(Dictionary<string, object> args)
         {
-            CheckArgs(args, "projekt");
+            CheckArgs(args, "projekt", "bearbeitungssprache");
             Project project = _tia.GetProject(Str(args, "projekt"));
+            // Feldbefund 08.12.2026, Punkt 4.3: Bearbeitungssprache umstellen. Vor dem Lesen, damit die Antwort den neuen Stand zeigt.
+            string wanted = Str(args, "bearbeitungssprache");
+            string before = null;
+            if (!string.IsNullOrWhiteSpace(wanted)) before = SetEditingLanguage(project, wanted.Trim());
             var devices = Hmi.FindDevices(project);
 
             var rows = new List<object>();
@@ -877,8 +887,36 @@ namespace Herzog.TiaHmi
             {
                 if (ex is EngineeringSecurityException) throw;
             }
+            if (before != null)
+            {
+                result["vorher"] = before;
+                result["ergebnis"] = string.Equals(before, project.LanguageSettings.EditingLanguage.Culture.Name, StringComparison.OrdinalIgnoreCase)
+                    ? "Bearbeitungssprache war schon " + before + ", nichts geaendert."
+                    : "Bearbeitungssprache umgestellt von " + before + " auf " + project.LanguageSettings.EditingLanguage.Culture.Name +
+                      ". Kein Inhalt geaendert. Zurueck mit bearbeitungssprache \"" + before + "\".";
+            }
             if (devices.Count == 0) result["hinweis"] = "Kein HMI-Geraet im Projekt.";
             return new List<object> { Text(_json.Serialize(result)) };
+        }
+
+        // Bearbeitungssprache auf eine aktive Projektsprache stellen. Liefert die bisherige Kultur.
+        private string SetEditingLanguage(Project project, string culture)
+        {
+            LanguageSettings settings = project.LanguageSettings;
+            string before = settings.EditingLanguage.Culture.Name;
+            Language target = settings.ActiveLanguages.FirstOrDefault(l => string.Equals(l.Culture.Name, culture, StringComparison.OrdinalIgnoreCase));
+            if (target == null)
+            {
+                throw new ToolException("bearbeitungssprache '" + culture + "' ist keine aktive Projektsprache. Vorhanden: " +
+                    string.Join(", ", settings.ActiveLanguages.Select(l => l.Culture.Name)) + ". Neue Sprachen aktiviert man in TIA unter Projektsprachen.");
+            }
+            if (string.Equals(before, target.Culture.Name, StringComparison.OrdinalIgnoreCase)) return before;
+            using (ExclusiveAccess access = _tia.Portal.ExclusiveAccess("tia-hmi stellt die Bearbeitungssprache um"))
+            {
+                settings.EditingLanguage = target;
+            }
+            _log.Write("Bearbeitungssprache " + before + " -> " + target.Culture.Name);
+            return before;
         }
 
         // ---------- hmi_liste ----------

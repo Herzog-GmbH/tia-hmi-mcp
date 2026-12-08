@@ -1054,6 +1054,17 @@ Check ((Call 'FaceplateParams' 'LooksLikeText' @($projectText)) -eq $true -and (
 Check ((Call 'FaceplateParams' 'Plain' @($projectText)) -eq 'Start') 'P1: Klartext aus ProjectText-XML'
 Check ((Call 'FaceplateParams' 'TypeName' @([uint16])) -eq 'UInt16 (UInt/Word)') 'Typname mit SPS-Namen'
 
+# ---------- 21. Feldbefund 08.12.2026 (ab 0.9.3): Objekt kopieren, Bearbeitungssprache ----------
+Write-Output ''
+Write-Output '--- 21. Feldbefund 08.12.2026: objekt_kopieren und Bearbeitungssprache ---'
+$editor = T 'UnifiedEditor'
+$actions = $editor.GetField('Actions', $BF).GetValue($null)
+Check ($actions.Contains('objekt_kopieren')) '4.2: hmi_unified_aendern kennt objekt_kopieren'
+$help = $editor.GetField('OperationsHelp', $BF).GetValue($null)
+Check ($help -like '*objekt_kopieren {objekt, neuerName*zielbild*dx und dy*') '4.2: Beschreibung nennt Felder von objekt_kopieren'
+Check ($null -ne $editor.GetMethod('Copy', [Reflection.BindingFlags]'Instance,NonPublic')) '4.2: Kopieren eingebaut'
+Check ($null -ne (T 'Tools').GetMethod('SetEditingLanguage', [Reflection.BindingFlags]'Instance,NonPublic')) '4.3: hmi_geraete kann die Bearbeitungssprache umstellen'
+
 Write-Output ''
 Write-Output ('Ergebnis: ' + $script:ok + ' OK, ' + $script:bad + ' Fehler. Dateien: ' + $out)
 if ($script:bad -gt 0) { exit 1 }

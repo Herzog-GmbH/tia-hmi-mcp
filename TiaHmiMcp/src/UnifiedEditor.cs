@@ -33,6 +33,9 @@ namespace Herzog.TiaHmi
             "operationen: Liste, abgearbeitet in dieser Reihenfolge. Je Eintrag aktion plus Felder. " +
             "objekt_neu {typ, name, eigenschaften, widgetTyp (nur widget, webwidget, faceplate: Typname), punkte [[x,y],...] (polygon, polylinie)}. " +
             "objekt_aendern {objekt, eigenschaften}. objekt_loeschen {objekt}. objekt_umbenennen {objekt, neuerName}. " +
+            "objekt_kopieren {objekt, neuerName (Standard: Name_1, _2, ...), zielbild und zielordner (Standard: dasselbe Bild), x und y oder dx und dy (Standard: im selben Bild 20/20 versetzt, sonst gleiche Lage), eigenschaften}: " +
+            "Kopie mit allen Eigenschaften, Anbindungen, Skripten, Ereignissen und bei Faceplates und Widgets der Schnittstelle, Faceplate-Texte in allen Projektsprachen. " +
+            "Danach mit parameter_setzen die Werte der Kopie anpassen (im selben Aufruf nur, wenn die Kopie im selben Bild liegt). " +
             "variable_binden {objekt, eigenschaft, variable, nurLesen}: Eigenschaft an eine HMI-Variable. " +
             "skript_binden {objekt, eigenschaft, skript, global, async, trigger, dauer, variablen}: Eigenschaft per JavaScript, trigger z. B. Tags (verlangt variablen), CustomCycle (mit dauer), T1s. " +
             "dynamisierung_loeschen {objekt, eigenschaft}: auch Anbindungen von Widget- und Faceplate-Parametern (eigenschaft = Parametername). " +
@@ -53,7 +56,7 @@ namespace Herzog.TiaHmi
 
         private static readonly HashSet<string> Actions = new HashSet<string>
         {
-            "objekt_neu", "objekt_aendern", "objekt_loeschen", "objekt_umbenennen", "variable_binden", "skript_binden", "dynamisierung_loeschen",
+            "objekt_neu", "objekt_aendern", "objekt_loeschen", "objekt_umbenennen", "objekt_kopieren", "variable_binden", "skript_binden", "dynamisierung_loeschen",
             "ereignis_setzen", "ereignis_loeschen", "parameter_setzen", "widget_erneuern", "bild_aendern", "bild_umbenennen", "bild_loeschen",
             "anbindungen_loeschen", "anbindungen_auflisten", "objekte_verschieben", "skript_aendern"
         };
@@ -86,6 +89,7 @@ namespace Herzog.TiaHmi
             public List<string> Warnings = new List<string>();
             public List<KeyValuePair<Func<object>, KeyValuePair<string, object>>> Checks = new List<KeyValuePair<Func<object>, KeyValuePair<string, object>>>();
             public bool ScreenPropertiesSaved;
+            public List<KeyValuePair<string, string>> CopiesElsewhere = new List<KeyValuePair<string, string>>();  // Kopien in anderen Bildern: Bild, Objekt
         }
 
         public Dictionary<string, object> Apply(TiaPortal portal, Project project, HmiDevice device, string bild, string ordner, object[] operationen)
@@ -317,6 +321,7 @@ namespace Herzog.TiaHmi
             switch (action)
             {
                 case "objekt_neu": ObjectNew(run, op); break;
+                case "objekt_kopieren": Copy(run, op); break;
                 case "objekt_aendern":
                     {
                         HmiScreenItemBase item = Item(run, op, "objekt");
@@ -479,6 +484,127 @@ namespace Herzog.TiaHmi
                 SetProperties(run, item, props, name);
             }
             run.Done.Add(name + " angelegt (" + t.Name + ")");
+        }
+
+        // Objekt kopieren, ins selbe oder ein anderes Bild (Feldbefund 08.12.2026, Punkt 4.2). Ueber dieselbe Sicherung wie hmi_undo:
+        // CaptureItem liest alle Eigenschaften, Anbindungen, Skripte, Ereignisse und die Schnittstelle, RestoreItem legt das Objekt
+        // unter neuem Namen an. Faceplate-Texte kennt die Sicherung nur in der Bearbeitungssprache, darum vorher alle Sprachen dazulegen.
+        private void Copy(Run run, Dictionary<string, object> op)
+        {
+            HmiScreenItemBase source = Item(run, op, "objekt");
+            HmiScreen target = run.Screen;
+            string targetFolder = run.Ref.Folder;
+            string zielbild = Text(op, "zielbild");
+            bool same = true;
+            if (zielbild != null && !string.Equals(zielbild, run.Screen.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                UnifiedScreenRef r = Unified.FindScreen(run.Software, zielbild, Text(op, "zielordner"));
+                target = r.Screen;
+                targetFolder = r.Folder;
+                same = false;
+            }
+            string neu = Text(op, "neuerName");
+            if (neu == null)
+            {
+                for (int i = 1; ; i++)
+                {
+                    neu = source.Name + "_" + i;
+                    if (target.ScreenItems.Find(neu) == null && !(same && run.Created.Contains(neu))) break;
+                }
+            }
+            else if (target.ScreenItems.Find(neu) != null)
+            {
+                throw new ToolException("Objekt '" + neu + "' gibt es im Bild '" + target.Name + "' schon.");
+            }
+
+            Dictionary<string, object> snap = UnifiedSnapshot.CaptureItem(source);
+            if (snap.ContainsKey("typUnbekannt"))
+            {
+                string wt = Text(op, "widgetTyp");
+                if (wt == null) throw new ToolException(source.Name + ": Den Typ dieses Widgets verraet Openness nicht. Mit widgetTyp angeben (Typname aus hmi_widget_liste).");
+                snap["containedType"] = wt;
+                snap.Remove("typUnbekannt");
+            }
+            var rows = snap.ContainsKey("iface") ? ((IEnumerable)snap["iface"]).Cast<object>().OfType<Dictionary<string, object>>().ToList() : new List<Dictionary<string, object>>();
+            var expected = new Dictionary<string, object>(StringComparer.Ordinal);
+            if (source is HmiFaceplateContainer)
+            {
+                List<Language> languages = run.Project.LanguageSettings.ActiveLanguages.ToList();
+                foreach (Dictionary<string, object> row in rows)
+                {
+                    string pn = (string)row["name"];
+                    object p = InterfaceEntry(source, pn);
+                    if (p == null) continue;
+                    object value = UnifiedProps.Member(p, "Value");
+                    if (FaceplateParams.LooksLikeText(value))
+                    {
+                        // Leere Sprachen bleiben drin: Die Kopie soll genau dort leer sein, wo das Original leer ist.
+                        row["texte"] = FaceplateParams.CaptureTexts(run.Project, p, languages);
+                        expected[pn] = FaceplateParams.Plain(value) ?? "";
+                    }
+                    else
+                    {
+                        expected[pn] = value;
+                    }
+                }
+            }
+            snap["name"] = neu;
+            // Die Attribute tragen den alten Namen mit; RestoreItem wuerde ihn sonst nach dem Anlegen zuruecksetzen (ValueIsNotUnique).
+            var attrs = snap.ContainsKey("attr") ? snap["attr"] as Dictionary<string, object> : null;
+            if (attrs != null && attrs.ContainsKey("Name")) attrs["Name"] = neu;
+
+            var ctx = new UnifiedSnapshot.Context { Languages = run.Languages, EditingCulture = run.EditingCulture };
+            UnifiedSnapshot.RestoreItem(target, snap, ctx);
+            run.Warnings.AddRange(ctx.Warnings);
+            HmiScreenItemBase copy = target.ScreenItems.Find(neu);
+            if (copy == null) throw new ToolException(source.Name + ": Kopie '" + neu + "' wurde nicht angelegt.");
+            if (copy is HmiCustomWidgetContainer) Widgets.Remember(WidgetContext.Project, WidgetContext.Hmi, target.Name, neu, snap["containedType"] as string);
+            run.Undo.Add(Journal.Step("objekt_loeschen", "bild", target.Name, "ordner", targetFolder, "name", neu));
+            if (same)
+            {
+                run.Created.Add(neu);
+                run.Saved.Add(neu);
+                run.Renewed.Add(neu);
+            }
+            else
+            {
+                run.CopiesElsewhere.Add(new KeyValuePair<string, string>(target.Name, neu));
+            }
+
+            // Lage: x/y wie bei objekt_aendern, sonst um dx/dy versetzt. Im selben Bild sonst genau ueber dem Original, darum 20/20.
+            Dictionary<string, object> props = Map(op, "eigenschaften", false) ?? new Dictionary<string, object>();
+            if (Member(op, "x") != null) props["x"] = Member(op, "x");
+            if (Member(op, "y") != null) props["y"] = Member(op, "y");
+            bool placed = props.Keys.Any(k => IsGeometry(k, "x", "Left") || IsGeometry(k, "y", "Top"));
+            int dx = Convert.ToInt32(Member(op, "dx") ?? (same && !placed ? 20 : 0), CultureInfo.InvariantCulture);
+            int dy = Convert.ToInt32(Member(op, "dy") ?? (same && !placed ? 20 : 0), CultureInfo.InvariantCulture);
+            if (dx != 0 || dy != 0) Shift(copy, dx, dy);
+            if (props.Count > 0) SetProperties(run, copy, props, neu);
+
+            string where = same ? neu : target.Name + "/" + neu;
+            run.Done.Add(source.Name + " kopiert als " + where);
+            if (expected.Count > 0)
+            {
+                // Kontrolle: Die Schnittstelle der Kopie traegt dieselben Werte (Texte in der Bearbeitungssprache, Verschaltungen als Variablenname).
+                // Gleich nach dem Kopieren zurueckgelesen: Spaetere Operationen im selben Aufruf (parameter_setzen an der Kopie) sollen
+                // nicht als Abweichung erscheinen.
+                HmiScreenItemBase now = target.ScreenItems.Find(neu);
+                var diff = new List<string>();
+                if (now == null) diff.Add("Kopie fehlt");
+                else
+                {
+                    foreach (var kv in expected)
+                    {
+                        object p = InterfaceEntry(now, kv.Key);
+                        object v = p == null ? null : UnifiedProps.Member(p, "Value");
+                        if (FaceplateParams.LooksLikeText(v)) v = FaceplateParams.Plain(v) ?? "";
+                        if (!UnifiedProps.SameValue(kv.Value, v)) diff.Add(kv.Key + " ist '" + v + "', Original '" + kv.Value + "'");
+                    }
+                }
+                string copyCheck = diff.Count == 0 ? "gleich" : string.Join("; ", diff);
+                run.Checks.Add(new KeyValuePair<Func<object>, KeyValuePair<string, object>>(() => copyCheck,
+                    new KeyValuePair<string, object>(where + " Schnittstelle wie " + source.Name, "gleich")));
+            }
         }
 
         internal static void SetPoints(object item, object[] punkte)
@@ -1059,7 +1185,14 @@ namespace Herzog.TiaHmi
             {
                 string art = (string)step["art"];
                 if (art != "objekt_zurueck" && art != "objekt_loeschen") continue;
-                HmiScreenItemBase item = screen.ScreenItems.Find((string)step["name"]);
+                // Kopien in ein anderes Bild (objekt_kopieren) stehen dort, nicht im bearbeiteten Bild.
+                HmiScreen own = screen;
+                if (!string.Equals(step["bild"] as string, screen.Name, StringComparison.Ordinal))
+                {
+                    UnifiedScreenRef other = Unified.ListScreens(run.Software).FirstOrDefault(s => s.Name == (string)step["bild"]);
+                    if (other != null) own = other.Screen;
+                }
+                HmiScreenItemBase item = own.ScreenItems.Find((string)step["name"]);
                 step["nachher"] = item == null ? "geloescht" : UnifiedSnapshot.Hash(UnifiedSnapshot.CaptureItem(item));
             }
         }
@@ -1084,6 +1217,26 @@ namespace Herzog.TiaHmi
                 catch (Exception ex)
                 {
                     list.Add(name + ": Validate nicht moeglich (" + UnifiedProps.Innermost(ex) + ")");
+                }
+            }
+            foreach (var copy in run.CopiesElsewhere)
+            {
+                try
+                {
+                    UnifiedScreenRef r = Unified.ListScreens(run.Software).FirstOrDefault(s => s.Name == copy.Key);
+                    HmiScreenItemBase item = r == null ? null : r.Screen.ScreenItems.Find(copy.Value);
+                    if (item == null) continue;
+                    foreach (HmiValidationResult v in item.Validate())
+                    {
+                        if (v == null) continue;
+                        string prop = string.IsNullOrEmpty(v.PropertyName) ? "" : " (" + v.PropertyName + ")";
+                        if (v.Errors != null) foreach (string e in v.Errors) list.Add(copy.Key + "/" + copy.Value + prop + ": Fehler: " + e);
+                        if (v.Warnings != null) foreach (string w in v.Warnings) list.Add(copy.Key + "/" + copy.Value + prop + ": Warnung: " + w);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    list.Add(copy.Key + "/" + copy.Value + ": Validate nicht moeglich (" + UnifiedProps.Innermost(ex) + ")");
                 }
             }
             return list;
